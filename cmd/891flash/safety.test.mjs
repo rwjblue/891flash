@@ -26,7 +26,7 @@ function radio(overrides = {}) {
     0x25: packet(0x35, 9, 1, 0, 0, 0, 0, 0, 5, 255, 255),
     0x26: blockMap(),
     0x27: packet(0x37, 2, 0, 128), 0x4f: packet(0x5f, 2, 0, 0),
-    0x4b: packet(0x5b, 4, 0, 0, 2, 5), // PANEL: 16 + 246 + 255
+    0x4b: null, // each successful completion case must supply its own total
     ...overrides,
   };
   return {
@@ -46,12 +46,13 @@ function radio(overrides = {}) {
   };
 }
 
-test('programming requires a final ACK and matching User MAT sum', async () => {
-  const run = (r) => flashFirmware(radio(r), { target: 'panel', firmware: image(0x10f6) });
-  await assert.rejects(flashFirmware({}, { target: 'main', firmware: image() }), /requires same-session readback/);
-  await run({});
+test('programming requires readback, a final ACK and valid User MAT framing', async () => {
+  const run = (r) => flashFirmware(radio(r), { target: 'panel', firmware: image(0x10f6), readback: true });
+  for (const [target, vector] of [['main', 0x7c8], ['panel', 0x10f6]]) {
+    await assert.rejects(flashFirmware({}, { target, firmware: image(vector) }), /requires same-session readback/);
+  }
   for (const end of [null, [0x15]]) await assert.rejects(run({ end }), /end-of-transfer/);
-  for (const reply of [null, packet(0x5b, 4, 0, 0, 1, 0xcf), packet(0x5a, 4, 0, 0, 1, 0xce),
+  for (const reply of [null, packet(0x5a, 4, 0, 0, 1, 0xce),
     packet(0x5b, 3, 0, 0, 1, 0xce), [0x5b, 4, 0, 0, 1, 0xce, 0]])
     await assert.rejects(run({ 0x4b: reply }), /User MAT|timeout/);
   for (const [cmd, n] of [[0x20, 18], [0x27, 5], [0x4f, 5]])
@@ -169,24 +170,29 @@ test('preflight binds the final bytes to a board and takes a private copy', asyn
   assert.match(logs.join(' '), /Handshake only: no image/);
 });
 
-test('readback is bounded, checks each reply and compares even the last byte', async () => {
-  // Reproduce study #190 using only synthetic bytes with the same aggregate.
-  const firmware = image();
-  for (let i = 4, left = 0x03f60950 - 7 - 200 - 255; left > 0; i++) {
+// Synthetic totals: #190 MAIN and the stock PANEL PC calculation, not a
+// PANEL hardware observation. Use compensating corruption in the final block.
+for (const [target, vector, rawTotal, pcTotal] of [
+  ['main', 0x7c8, 0x03f60950, 0x05f40950],
+  ['panel', 0x10f6, 0x056805cc, 0x076605cc],
+]) test(target + ': require the updater total and every readback byte', async () => {
+  const firmware = image(vector);
+  for (let i = 4, left = rawTotal - (vector >> 8) - (vector & 255) - 255; left > 0; i++) {
     firmware[i] = Math.min(255, left);
     left -= firmware[i];
   }
-  const expected = 'main:' + await sha256hex(firmware);
-  const raw = packet(0x5b, 4, 3, 0xf6, 9, 0x50);
-  const reported = packet(0x5b, 4, 5, 0xf4, 9, 0x50);
+  const expected = target + ':' + await sha256hex(firmware);
+  const sumReply = n => packet(0x5b, 4, n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255);
+  const raw = sumReply(rawTotal);
+  const reported = sumReply(pcTotal);
   const bad = reported.slice(); bad[6]++;
   for (const [fault, failure, requested, sum = raw] of [
     ['valid', null, FIRMWARE_SIZE, reported],
     ['raw', /Readback matched all 384 KiB.*sum mismatch/, FIRMWARE_SIZE, raw],
-    ['off by one', /sum mismatch/, FIRMWARE_SIZE, packet(0x5b, 4, 5, 0xf4, 9, 0x51)],
+    ['off by one', /sum mismatch/, FIRMWARE_SIZE, sumReply(pcTotal + 1)],
     ['sum', /sum mismatch/, FIRMWARE_SIZE, packet(0x5b, 4, 0, 0, 0, 0)],
     ['malformed', /checksum/, 0, bad], ['missing', /timeout/, 0, null],
-    ['wrong byte', /0x05f40950.*0x03f60950.*flash data mismatch/, 1024, reported],
+    ['wrong byte', /User MAT .*raw image .*flash data mismatch/, 1024, reported],
     ['corruption', /flash data mismatch/, FIRMWARE_SIZE, reported],
     ['unsupported', /unsupported/, 1024, reported], ['short data', /truncated/, 1024, reported],
     ['unsupported', /unsupported/, 1024], ['timeout', /timeout/, 1024],
@@ -233,7 +239,7 @@ test('readback is bounded, checks each reply and compares even the last byte', a
     };
     const logs = [];
     let report;
-    const run = flashFirmware(fake, { target: 'main', firmware, expected, readback: true,
+    const run = flashFirmware(fake, { target, firmware, expected, readback: true,
       ui: { log: msg => logs.push(msg), diagnostics: d => { report = d; } } });
     if (failure) {
       await assert.rejects(run, failure);
@@ -241,11 +247,12 @@ test('readback is bounded, checks each reply and compares even the last byte', a
     } else {
       await run;
       assert.match(logs.join(' '), /Readback matched all 384 KiB/);
-      assert.equal(report.expectedSum, 0x05f40950);
+      assert.equal(report.expectedSum, pcTotal);
+      assert.equal(report.baud, target === 'panel' ? 19200 : 57600);
       assert.equal(report.sumDelta, 0x01fe0000);
-      assert.equal(report.imageSha256, expected.slice(5));
-      assert.equal(report.vector, 0x7c8);
-      assert.equal(report.rawSum, 0x03f60950);
+      assert.equal(target + ':' + report.imageSha256, expected);
+      assert.equal(report.vector, vector);
+      assert.equal(report.rawSum, rawTotal);
       assert.equal(report.reportedSum, report.expectedSum);
       assert.equal(report.matchedBytes, FIRMWARE_SIZE);
     }

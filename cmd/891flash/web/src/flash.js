@@ -378,7 +378,7 @@ async function verifyReadback(t, firmware, ui, report) {
   }
 }
 
-async function verifyProgrammed(t, firmware, readback, ui, report) {
+async function verifyProgrammed(t, firmware, ui, report) {
   // A malformed completion is terminal. A well-framed total, even if different,
   // leaves the same session usable for the requested byte comparison (study issue 190).
   report.phase = 'completion';
@@ -390,21 +390,20 @@ async function verifyProgrammed(t, firmware, readback, ui, report) {
   const sums = 'User MAT ' + hex32(reported) + ', raw image ' + hex32(raw) +
     ', expected ' + hex32(report.expectedSum) + ' (' + report.sumRule + ')';
   ui.log('  ' + sums, 'dim');
-  if (readback) {
-    try {
-      report.phase = 'readback';
-      const start = performance.now();
-      try { await verifyReadback(t, firmware, ui, report); }
-      finally { report.readbackMs = Math.round(performance.now() - start); }
-    } catch (err) {
-      throw new Error(sums + '; ' + err.message, { cause: err });
-    }
+  report.phase = 'readback';
+  const start = performance.now();
+  try {
+    await verifyReadback(t, firmware, ui, report);
+  } catch (err) {
+    throw new Error(sums + '; ' + err.message, { cause: err });
+  } finally {
+    report.readbackMs = Math.round(performance.now() - start);
   }
   report.phase = 'verification';
-  const result = readback ? 'Readback matched all 384 KiB byte for byte.' : 'No readback requested.';
+  const result = 'Readback matched all 384 KiB byte for byte.';
   if (reported !== report.expectedSum)
     throw new Error(result + ' User MAT sum mismatch: ' + sums + '. Verification unresolved; stop. Do not retry or advance boards.');
-  ui.log(readback ? result : 'User MAT checksum only; flash contents were not read back.', readback ? 'ok' : 'dim');
+  ui.log(result, 'ok');
 }
 
 /**
@@ -433,15 +432,16 @@ async function runFirmware(t, opts, report) {
   const { target, dryRun, readback } = report;
   const ui = makeUI(opts.ui);
   const firmware = await prepareImage(target, opts, report);
-  if (target === 'main' && !dryRun && !readback)
-    throw new Error('MAIN requires same-session readback; stopped before connecting');
+  if (!dryRun && !readback)
+    throw new Error(target.toUpperCase() + ' requires same-session readback; stopped before connecting');
   if (firmware) {
     report.imageBytes = firmware.length;
     report.vector = new DataView(firmware.buffer).getUint32(0);
     report.rawSum = byteSum(firmware);
-    // YFSW023.exe (December 2022), PC calculation at 0x48F303. Not a flash range.
-    report.expectedSum = target === 'main' ? (report.rawSum + 0x01fe0000) >>> 0 : report.rawSum;
-    report.sumRule = target === 'main' ? 'YFSW023 MAIN' : 'raw image';
+    // YFSW023.exe (December 2022): both MCU paths reach the PC addition
+    // at 0x48F303. This doesn't extend the transfer or readback range.
+    report.expectedSum = (report.rawSum + 0x01fe0000) >>> 0;
+    report.sumRule = 'YFSW023 MCU';
   }
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
@@ -486,7 +486,7 @@ async function runFirmware(t, opts, report) {
   const transferStart = performance.now();
   try { await transfer(t, firmware, ui, report); }
   finally { report.transferMs = Math.round(performance.now() - transferStart); }
-  await verifyProgrammed(t, firmware, readback, ui, report);
+  await verifyProgrammed(t, firmware, ui, report);
 
   ui.log('Firmware written successfully.', 'ok');
   ui.log('Power OFF and remove DC' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +

@@ -37,21 +37,11 @@ func prepareImage(path, target, expected string) ([]byte, error) {
 	return data, nil
 }
 
-func expectedSum(target string, raw uint32) (uint32, string) {
-	// YFSW023.exe (December 2022), PC calculation at 0x48F303.
-	// This is not a flash range or an alternate acceptable sum.
-	if target == "main" {
-		return raw + 0x01fe0000, "YFSW023 MAIN"
-	}
-	return raw, "raw image"
-}
-
 // Only called after the final programming ACK, on the same open port.
 func (r *mcuReport) verifyProgrammed(port serial.Port, image []byte) error {
-	target, readback := r.Target, r.Readback
 	r.Phase = "completion"
-	if target != "panel" && (target != "main" || !readback) {
-		return fmt.Errorf("unsupported verification mode; MAIN requires --readback")
+	if (r.Target != "main" && r.Target != "panel") || !r.Readback {
+		return fmt.Errorf("unsupported verification mode; each MCU requires --readback")
 	}
 	// A malformed completion is terminal. A different but well-framed
 	// total still permits the requested same-session byte comparison.
@@ -64,22 +54,15 @@ func (r *mcuReport) verifyProgrammed(port serial.Port, image []byte) error {
 	r.SumDelta = &delta
 	sums := fmt.Sprintf("User MAT 0x%08X, raw image 0x%08X, expected 0x%08X (%s)", reported, r.RawSum, r.ExpectedSum, r.SumRule)
 	fmt.Println("  " + sums)
-	result := "No readback requested."
-	if readback {
-		if err := r.verifyReadback(port, image); err != nil {
-			return fmt.Errorf("%s; %w", sums, err)
-		}
-		result = "Readback matched all 384 KiB byte for byte."
+	if err := r.verifyReadback(port, image); err != nil {
+		return fmt.Errorf("%s; %w", sums, err)
 	}
+	const result = "Readback matched all 384 KiB byte for byte."
 	r.Phase = "verification"
 	if reported != r.ExpectedSum {
 		return fmt.Errorf("%s User MAT sum mismatch: %s. Verification unresolved; stop. Do not retry or advance boards.", result, sums)
 	}
-	if readback {
-		fmt.Println(result)
-	} else {
-		fmt.Println("User MAT checksum only; flash contents were not read back.")
-	}
+	fmt.Println(result)
 	return nil
 }
 

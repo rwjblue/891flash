@@ -153,7 +153,7 @@ file and port, and repeat the correct entry procedure.
 Unchecking **Dry run** and clicking **Connect & Flash** authorizes a real
 write. The CLI equivalent for the example is
 `./ft891flash --main --readback /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
-For other boards use `--panel PORT panel.bin` or `--dsp PORT firmware.dat`
+For other boards use `--panel --readback PORT panel.bin` or `--dsp PORT firmware.dat`
 with the matching files. Never interrupt power or USB during a write.
 
 ### Erase and verification
@@ -164,7 +164,7 @@ erasing. Neither writer retries or sends the image without an acknowledgement.
 Don't start another operation. Once the radio is idle, follow Yaesu's
 recovery instructions for the affected board.
 
-**Experimental — simulated transports only.** See
+**Experimental — only the MAIN inquiries have been checked on hardware with this tool.** See
 [study #190](https://github.com/rwjblue/ft-891-firmware-study/issues/190).
 On both dry runs and writes, the MCU handshake requires product
 `4C03R5F61653R`, a 128-byte programming unit, one User MAT area from 0
@@ -173,12 +173,14 @@ selection. These checks identify compatible silicon, **not** a particular
 radio, the MAIN vs PANEL board, or checksum coverage. Check the actual
 radio and Enhanced interface and disconnect unrelated radios first.
 
-MAIN requires `--readback` (automatic in the browser) and exactly the
+Both MCU writers require `--readback` (automatic in the browser) and the
 December 2022 YFSW023 PC total: sum the 393,216 unsigned image bytes,
-then add 0x01FE0000. No extra bytes are sent or read. PANEL still compares
-the raw sum and has optional readback; it needs independent qualification.
+then add 0x01FE0000. The updater takes this path for MAIN and PANEL.
+No extra bytes are sent or read. This is not a measured PANEL reply:
+its sum and readback through MAIN's relay still need bench qualification.
+At 19,200 baud the PANEL readback alone takes at least 3½ minutes.
 Missing ACKs and invalid completion packets stop verification. A valid but
-unexpected total still allows the requested 384 one-KiB comparisons in the
+unexpected total still allows all 384 one-KiB comparisons in the
 same session. A different total, a failed read or any differing byte is a
 stop, not a retry or permission to advance boards. DSP uses neither check.
 

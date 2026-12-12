@@ -57,7 +57,9 @@ func newReport(target string, image []byte, dryRun, readback, pinned bool) *mcuR
 		r.ImageSHA256 = fmt.Sprintf("%x", sha256.Sum256(image))
 		r.Vector = binary.BigEndian.Uint32(image)
 		r.RawSum = byteSum(image)
-		r.ExpectedSum, r.SumRule = expectedSum(target, r.RawSum)
+		// Both MAIN and PANEL pass through 0x48F303 in December 2022
+		// YFSW023.exe. This PC-side addition does not extend the image.
+		r.ExpectedSum, r.SumRule = r.RawSum+0x01fe0000, "YFSW023 MCU"
 	}
 	return r
 }

@@ -99,8 +99,7 @@
     <label><input type="checkbox" id="dry" checked> Dry run (validate image and handshake, no erase/write)</label>
   </div>
   <div class="row">
-    <label><input type="checkbox" id="readback" disabled> Compare all 384 KiB after writing (required for MAIN, optional for PANEL)</label>
-    <span class="muted">PANEL with readback off: checksum only. Readback is not a backup. Programming erases first.</span>
+    <span class="muted">MAIN and PANEL writes require a full 384 KiB readback. Keep power and USB connected until verification ends. This is not a backup.</span>
   </div>
   <div id="dryOff" class="warn danger hidden">Dry run is OFF — Flash will ERASE and WRITE the selected target.</div>
   <div class="row" style="margin-top:.6rem">
@@ -406,8 +405,6 @@ function updateFlashEnabled() {
   $('preflight').disabled = st.busy || !st.target;
   $('pickPort').disabled = $('dry').disabled = st.busy;
   $('report').disabled = st.busy || !lastReport;
-  if (st.target === 'main') $('readback').checked = true;
-  $('readback').disabled = $('dry').checked || st.target !== 'panel';
 }
 
 $('dry').addEventListener('change', () => {
@@ -447,7 +444,7 @@ async function run(offline) {
   const t = st.target, port = st.port, dry = $('dry').checked;
   if (st.busy || !t || (!offline && !port)) return;
   const expected = $('expected').value;
-  const readback = !offline && !dry && (t === 'main' || (t === 'panel' && $('readback').checked));
+  const readback = !offline && !dry && t !== 'dsp';
   if (!offline && !dry && !confirm('ERASE and write ' + t.toUpperCase() + '? Check the physical radio, its entry mode and Enhanced USB port. A boot reply cannot identify the individual radio or board.')) return;
   if (!offline) lastReport = null;
   st.busy = true;
