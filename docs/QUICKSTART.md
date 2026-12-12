@@ -159,13 +159,20 @@ erasing. Neither writer retries or sends the image without an acknowledgement.
 Don't start another operation. Once the radio is idle, follow Yaesu's
 recovery instructions for the affected board.
 
-After a MAIN or PANEL write, both writers compare the radio's User MAT
-byte sum with the image. For an experimental byte comparison, enable
-readback under **Flash** or supply `--readback` before the port on a real
-write. This compares 384 one-KiB replies in the same session and can take
-several minutes. A rejected, missing or invalid reply fails verification
-**after programming**. There is no automatic retry or fallback. We tested
-this with simulated transports. DSP has no User MAT readback.
+**MAIN/PANEL verification is under investigation.** See
+[study #190](https://github.com/rwjblue/ft-891-firmware-study/issues/190).
+A dry run logs the full boot product and inclusive User MAT bounds, then
+stops before selection or erase. A live run also stops there unless the
+device reports 4C03R5F61653R and one area from 0 through 0x05FFFF.
+These are compatibility checks, not proof of board identity or sum coverage.
+
+After all programming ACKs, a malformed or missing sum reply stops verification.
+With readback selected, a well-framed sum allows 384 one-KiB reads in the
+same session even if it differs from the raw image sum. This can take several
+minutes. A failed read or a discrepant total is a stop, not a retry or a
+prompt to move to the next board. Even an exact match proves only the image
+bytes. No assumed padding is accepted. These paths have been tested with
+simulated transports only. DSP has no User MAT readback.
 
 Readback cannot back up existing firmware. Programming erases flash first.
 

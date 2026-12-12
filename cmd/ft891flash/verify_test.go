@@ -54,6 +54,7 @@ type readbackPort struct {
 	data       []byte
 	fault      string
 	sumChecked bool
+	sumReply   []byte
 	next       int
 }
 
@@ -78,6 +79,10 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 			p.t.Fatal("expected sum before readback")
 		}
 		p.sumChecked = true
+		if p.sumReply != nil {
+			p.in.Reset(p.sumReply)
+			return len(req), nil
+		}
 		b := []byte{0x5b, 4, 0, 0, 0, 0}
 		binary.BigEndian.PutUint32(b[2:], byteSum(p.data))
 		if p.fault == "sum" {
@@ -107,6 +112,9 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 		b = b[:len(b)-1]
 	case "checksum":
 		b[len(b)-1]++
+	case "wrong byte":
+		b[5]++
+		b[len(b)-1]-- // valid packet, wrong data
 	case "corruption":
 		if p.next == len(p.data) {
 			b[1027]++
@@ -116,13 +124,56 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 	p.in.Reset(b)
 	return len(req), nil
 }
+
+// Synthetic MAIN with the exact aggregate in ft-891-firmware-study#190.
+// Neither the incident image nor any bytes above it are needed.
+func TestDiscrepantCompletion(t *testing.T) {
+	image := make([]byte, firmwareSize)
+	binary.BigEndian.PutUint32(image, 0x7c8)
+	image[firmwareSize-1] = 255 // allow compensating changes in the last two bytes
+	for i, left := 4, 0x03f60950-7-200-255; left > 0; i++ {
+		image[i] = byte(min(left, 255))
+		left -= int(image[i])
+	}
+	valid := reply(0x5b, 4, 5, 0xf4, 9, 0x50)
+	bad := bytes.Clone(valid)
+	bad[6]++
+	for _, tc := range []struct {
+		fault string
+		sum   []byte
+		want  string
+		read  int
+	}{
+		{"exact", valid, "Readback matched all 384 KiB", firmwareSize},
+		{"disabled", valid, "No readback requested", 0},
+		{"wrong byte", valid, "flash data mismatch", 1024},
+		{"corruption", valid, "flash data mismatch", firmwareSize},
+		{"unsupported", valid, "unsupported", 1024},
+		{"short data", valid, "truncated", 1024},
+		{"malformed", bad, "checksum", 0},
+		{"short", valid[:6], "truncated", 0},
+		{"no reply", []byte{}, "timeout", 0},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			p := &readbackPort{testPort: portWith(nil), t: t, data: image, fault: tc.fault, sumReply: tc.sum}
+			err := verifyProgrammed(p, image, tc.fault != "disabled")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || p.next != tc.read {
+				t.Fatalf("got %v after %d bytes", err, p.next)
+			}
+			if bytes.Equal(tc.sum, valid) && !strings.Contains(err.Error(), "User MAT 0x05F40950, raw image 0x03F60950") {
+				t.Fatalf("lost sum evidence: %v", err)
+			}
+		})
+	}
+}
+
 func TestReadback(t *testing.T) {
 	image := bytes.Repeat([]byte{0x35}, firmwareSize)
 	for _, tc := range []struct {
 		fault, want string
 		read        int
 	}{
-		{"valid", "", firmwareSize}, {"disabled", "", 0}, {"sum", "sum mismatch", 0},
+		{"valid", "", firmwareSize}, {"disabled", "", 0}, {"sum", "sum mismatch", firmwareSize},
 		{"unsupported", "unsupported", 1024}, {"timeout", "timeout", 1024}, {"short count", "truncated", 1024},
 		{"oversize", "invalid read count", 1024}, {"short data", "truncated", 1024},
 		{"missing checksum", "truncated", 1024}, {"checksum", "reply checksum", 1024},

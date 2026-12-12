@@ -65,8 +65,8 @@ var programBaud = map[string]int{"main": 57600, "panel": 19200}
 // but we match the official updater anyway.
 const stopBits = serial.TwoStopBits
 
-// Expected model ID bytes in response to 0x20 (ASCII "4C03" = FT-891).
-var modelID = []byte{0x34, 0x43, 0x30, 0x33}
+// SCI device code + boot product, not a board ID.
+const supportedDevice = "4C03R5F61653R"
 
 // Step 3: 7-byte model-echo packet  [cmd] [len] ["4C03"] [cksum]
 var packetEchoModel = []byte{0x10, 0x04, 0x34, 0x43, 0x30, 0x33, 0x12}
@@ -266,32 +266,65 @@ func checkReply(resp []byte, marker byte, label string) error {
 	return nil
 }
 
-func step1ModelID(port serial.Port) error {
+func step1ModelID(port serial.Port) (string, error) {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x20); err != nil {
-		return err
+		return "", err
 	}
 	time.Sleep(2 * time.Millisecond)
 	resp, err := recv(port, 18, 500*time.Millisecond)
 	if err != nil {
+		return "", err
+	}
+	if resp == nil {
+		return "", fmt.Errorf("model ID query: timeout")
+	}
+	if err := checkReply(resp, 0x30, "model ID"); err != nil {
+		return "", err
+	}
+	if resp[2] != 1 || resp[3] != 13 {
+		return "", fmt.Errorf("invalid device count or product length")
+	}
+	for _, b := range resp[4:17] {
+		if b < 32 || b > 126 {
+			return "", fmt.Errorf("invalid device product")
+		}
+	}
+	device := string(resp[4:17])
+	fmt.Printf("  Device: %s\n", device)
+	if !strings.HasPrefix(device, "4C03") {
+		return "", fmt.Errorf("unexpected device code: %s", device)
+	}
+	return device, nil
+}
+
+// REJ09B0413-0200 pp. 1081–82. Support one contiguous area; never use
+// a device-supplied length to size a read or extend the image.
+func checkUserMAT(port serial.Port, device string) error {
+	time.Sleep(10 * time.Millisecond)
+	if err := send(port, 0x25); err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Millisecond)
+	resp, err := recv(port, 12, 500*time.Millisecond)
+	if err != nil {
 		return err
 	}
 	if resp == nil {
-		return fmt.Errorf("model ID query: timeout")
+		return fmt.Errorf("User MAT inquiry: timeout or truncated reply")
 	}
-	if err := checkReply(resp, 0x30, "model ID"); err != nil {
+	if err := checkReply(resp, 0x35, "User MAT inquiry"); err != nil {
 		return err
 	}
-	nchars := int(resp[3])
-	if nchars > len(resp)-5 {
-		return fmt.Errorf("invalid model ID length: %d", nchars)
+	if resp[2] != 1 {
+		return fmt.Errorf("expected one User MAT area")
 	}
-	code := resp[4 : 4+nchars]
-	if len(code) < 4 || !bytesEqual(code[:4], modelID) {
-		return fmt.Errorf("model ID mismatch: device code starts %x, expected %x (full code %q)",
-			code, modelID, string(code))
+	first, last := binary.BigEndian.Uint32(resp[3:7]), binary.BigEndian.Uint32(resp[7:11])
+	area := fmt.Sprintf("User MAT 0x%06X..0x%06X inclusive", first, last)
+	fmt.Println("  " + area)
+	if device != supportedDevice || first != 0 || last != firmwareSize-1 {
+		return fmt.Errorf("unsupported device or geometry: %s, %s; stopped before erase", device, area)
 	}
-	fmt.Printf("  Device: %s  (FT-891 '4C03' confirmed)\n", string(code))
 	return nil
 }
 
@@ -496,28 +529,23 @@ func stepTransfer(port serial.Port, firmware []byte) error {
 	return expectAck(port, "end-of-transfer", 10*time.Second)
 }
 
-func stepCompletion(port serial.Port, expected uint32) error {
+func stepCompletion(port serial.Port) (uint32, error) {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x4B); err != nil {
-		return err
+		return 0, err
 	}
 	time.Sleep(2 * time.Millisecond)
 	resp, err := recv(port, 7, 500*time.Millisecond)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if resp == nil {
-		return fmt.Errorf("completion poll: timeout")
+		return 0, fmt.Errorf("completion poll: timeout or truncated reply")
 	}
 	if err := checkReply(resp, 0x5b, "User MAT sum check"); err != nil {
-		return err
+		return 0, err
 	}
-	reported := binary.BigEndian.Uint32(resp[2:6])
-	fmt.Printf("  Radio User MAT sum check: reported 0x%08X, expected 0x%08X\n", reported, expected)
-	if reported != expected {
-		return fmt.Errorf("User MAT sum mismatch: got 0x%08X, want 0x%08X", reported, expected)
-	}
-	return nil
+	return binary.BigEndian.Uint32(resp[2:6]), nil
 }
 
 // checksum is the two's-complement sum-to-zero over body: (-sum) & 0xFF.
@@ -527,18 +555,6 @@ func checksum(body []byte) byte {
 		sum += int(b)
 	}
 	return byte(-sum)
-}
-
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -747,7 +763,8 @@ func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRu
 // switch. Never continue to the programming commands without an erase ACK.
 func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud func(serial.Port) (serial.Port, error)) (serial.Port, error) {
 	fmt.Println("Step 1: Model identification")
-	if err := step1ModelID(port); err != nil {
+	device, err := step1ModelID(port)
+	if err != nil {
 		return port, err
 	}
 
@@ -755,16 +772,15 @@ func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud 
 	if err := step2Readiness(port); err != nil {
 		return port, err
 	}
+	if err := checkUserMAT(port, device); err != nil {
+		return port, err
+	}
 
 	if dryRun {
 		fmt.Println()
 		fmt.Println(strings.Repeat("=", 50))
-		fmt.Println("DRY RUN OK — radio reached programming mode and answered the")
-		fmt.Println("read-only handshake (steps 0-2). No erase or write was sent.")
-		fmt.Println("The flasher and serial timing work against this radio.")
-		fmt.Println()
-		fmt.Println("Power-cycle back to normal use, or re-run without")
-		fmt.Println("--dry-run to perform the real write.")
+		fmt.Println("DRY RUN OK — boot inquiries only. No erase or write was sent.")
+		fmt.Println("This does not verify the User MAT sum or flash contents.")
 		return port, nil
 	}
 
@@ -784,7 +800,7 @@ func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud 
 	}
 
 	fmt.Printf("Step 6: Switch to %d baud\n", programBaud[target])
-	port, err := switchBaud(port)
+	port, err = switchBaud(port)
 	if err != nil {
 		return port, err
 	}

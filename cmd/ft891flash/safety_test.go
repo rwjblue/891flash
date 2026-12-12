@@ -44,12 +44,13 @@ func TestCompletion(t *testing.T) {
 		{"valid", good, true}, {"short", good[:6], false}, {"timeout", nil, false},
 		{"marker", reply(0x5a, 4, 1, 0x23, 0x45, 0x67), false},
 		{"length", reply(0x5b, 3, 1, 0x23, 0x45, 0x67), false},
-		{"checksum", bad, false}, {"sum", reply(0x5b, 4, 1, 0x23, 0x45, 0x68), false},
+		{"checksum", bad, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := portWith(tc.packet)
-			if err := stepCompletion(p, want); (err == nil) != tc.ok {
-				t.Fatalf("completion: %v", err)
+			got, err := stepCompletion(p)
+			if (err == nil) != tc.ok || tc.ok && got != want {
+				t.Fatalf("completion: %x, %v", got, err)
 			}
 			if !bytes.Equal(p.out.Bytes(), []byte{0x4b}) {
 				t.Fatal("wrong completion command")
@@ -59,11 +60,36 @@ func TestCompletion(t *testing.T) {
 }
 
 func TestEndMarkerNeedsAck(t *testing.T) {
-	for _, response := range [][]byte{{6, 6}, {6, 0x15}, {6}} {
+	for _, response := range [][]byte{{6, 6}, {6, 0x15}, {6}, {0x15}, nil} {
 		p := portWith(response)
 		err := stepTransfer(p, make([]byte, blockSize))
+		if len(response) == 0 || response[0] != 6 {
+			if p.out.Len() != 134 {
+				t.Fatalf("continued after missing block ACK: %d bytes", p.out.Len())
+			}
+		}
 		if (err == nil) != bytes.Equal(response, []byte{6, 6}) {
 			t.Errorf("%x: %v", response, err)
+		}
+	}
+}
+
+func TestDeviceInquiry(t *testing.T) {
+	for _, tc := range []struct {
+		count, length byte
+		device        string
+		ok            bool
+	}{
+		{1, 13, "4C03R5F61653R", true},
+		{2, 13, "4C03R5F61653R", false},
+		{1, 4, "4C03R5F61653R", false},
+		{1, 13, "4C03R5F61653\x00", false},
+		{1, 13, "4C04R5F61653R", false},
+	} {
+		packet := reply(append([]byte{0x30, 15, tc.count, tc.length}, tc.device...)...)
+		got, err := step1ModelID(portWith(packet))
+		if (err == nil) != tc.ok || tc.ok && got != tc.device {
+			t.Fatalf("device: %q, %v", got, err)
 		}
 	}
 }
@@ -73,7 +99,7 @@ func TestReplyChecksums(t *testing.T) {
 		packet []byte
 		step   func(serial.Port) error
 	}{
-		{reply(0x30, 15, 1, 13, '4', 'C', '0', '3', 0, 0, 0, 0, 0, 0, 0, 0, 0), step1ModelID},
+		{reply(append([]byte{0x30, 15, 1, 13}, "4C03R5F61653R"...)...), func(p serial.Port) error { _, err := step1ModelID(p); return err }},
 		{reply(0x37, 2, 0, 0x80), step2Readiness},
 		{reply(0x5f, 2, 0, 0), func(p serial.Port) error { return stepPollStatus(p, "test") }},
 	} {

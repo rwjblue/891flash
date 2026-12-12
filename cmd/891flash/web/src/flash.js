@@ -18,7 +18,7 @@ const XFER_ACK = 0x06;
 const PROGRAM_BAUD = { main: 57600, panel: 19200 };
 const DSP_BAUD = 38400, DSP_SYNC = 0x07, DSP_BLOCK = 1024, DSP_ACK = 0x06;
 
-const MODEL_ID = [0x34, 0x43, 0x30, 0x33]; // "4C03"
+const SUPPORTED_DEVICE = '4C03R5F61653R'; // SCI device code + boot product, not a board ID
 const PKT_ECHO_MODEL = [0x10, 0x04, 0x34, 0x43, 0x30, 0x33, 0x12];
 const PKT_SEGMENT_SEL = [0x11, 0x01, 0x00, 0xee];
 const PKT_CONFIG = {
@@ -145,13 +145,28 @@ async function step1ModelId(t, ui) {
   const r = await t.readExactly(18, 500);
   if (!r) throw new Error('model ID query: timeout');
   checkReply(r, 0x30, 'model ID');
-  const n = r[3];
-  if (n > r.length - 5) throw new Error('invalid model ID length');
-  const code = r.slice(4, 4 + n);
-  for (let i = 0; i < 4; i++)
-    if (code[i] !== MODEL_ID[i])
-      throw new Error('model ID mismatch: ' + hexSpace(code.slice(0, 4)) + ' (want 34 43 30 33)');
-  ui.log(`  device: ${String.fromCharCode(...code)}  (FT-891 '4C03' confirmed)`, 'ok');
+  if (r.length !== 18 || r[2] !== 1 || r[3] !== 13 || r.slice(4, 17).some(b => b < 32 || b > 126))
+    throw new Error('invalid device count, length or product');
+  const device = String.fromCharCode(...r.slice(4, 17));
+  ui.log('  device: ' + device, 'dim');
+  if (!device.startsWith('4C03')) throw new Error('Unexpected device code: ' + device);
+  return device;
+}
+
+// REJ09B0413-0200 pp. 1081–82. Inquiry only, before any selections or erase.
+// Support exactly one contiguous area. Never size a read from a device reply.
+async function checkUserMat(t, device, ui) {
+  await sleep(10); await t.send([0x25]); await sleep(2);
+  const r = await t.readExactly(12, 500);
+  if (!r || r.length !== 12) throw new Error('User MAT inquiry: timeout or truncated reply');
+  checkReply(r, 0x35, 'User MAT inquiry');
+  if (r[2] !== 1) throw new Error('expected one User MAT area');
+  const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
+  const first = view.getUint32(3), last = view.getUint32(7);
+  const area = 'User MAT 0x' + first.toString(16) + '..0x' + last.toString(16) + ' inclusive';
+  ui.log('  ' + area, 'dim');
+  if (device !== SUPPORTED_DEVICE || first !== 0 || last !== FIRMWARE_SIZE - 1)
+    throw new Error('Unsupported device or geometry: ' + device + ', ' + area + '; stopped before erase');
 }
 
 async function step2Readiness(t, ui) {
@@ -253,15 +268,12 @@ async function transfer(t, firmware, ui) {
   await expectAck(t, 'end-of-transfer', 10000);
 }
 
-async function completion(t, ui, expected) {
+async function completion(t) {
   await sleep(10); await t.send([0x4b]); await sleep(2);
   const r = await t.readExactly(7, 500);
-  if (!r) throw new Error('completion poll: timeout');
+  if (!r || r.length !== 7) throw new Error('completion poll: timeout or truncated reply');
   checkReply(r, 0x5b, 'User MAT sum check');
-  const reported = new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(2);
-  const detail = `reported 0x${reported.toString(16)}, expected 0x${expected.toString(16)}`;
-  if (reported !== expected) throw new Error('User MAT sum mismatch: ' + detail);
-  ui.log('  Radio User MAT sum check: ' + detail, 'ok');
+  return new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(2);
 }
 
 // REJ09B0413-0200 p. 1095. Same-session verification only, never a
@@ -297,12 +309,32 @@ async function verifyReadback(t, firmware, ui) {
       for (let i = 0; i < size; i++)
         if (body[i] !== firmware[addr + i]) throw new Error('flash data mismatch');
     } catch (err) {
-      throw new Error('Programmed and checksum matched, but readback failed at 0x' +
+      throw new Error('Readback failed at 0x' +
         addr.toString(16) + ': ' + err.message, { cause: err });
     }
     ui.progress((addr + size) / FIRMWARE_SIZE, 'readback: ' + (addr + size) + ' bytes');
   }
-  ui.log('User MAT readback matched all 384 KiB byte for byte.', 'ok');
+}
+
+async function verifyProgrammed(t, firmware, readback, ui) {
+  // A malformed completion is terminal. A well-framed total, even if different,
+  // leaves the same session usable for the requested byte comparison (study issue 190).
+  const reported = await completion(t);
+  const raw = byteSum(firmware);
+  const hex32 = n => '0x' + n.toString(16).padStart(8, '0');
+  const sums = 'User MAT ' + hex32(reported) + ', raw image ' + hex32(raw);
+  ui.log('  ' + sums, 'dim');
+  if (readback) {
+    try {
+      await verifyReadback(t, firmware, ui);
+    } catch (err) {
+      throw new Error(sums + '; ' + err.message, { cause: err });
+    }
+  }
+  const result = readback ? 'Readback matched all 384 KiB byte for byte.' : 'No readback requested.';
+  if (reported !== raw)
+    throw new Error(result + ' User MAT sum mismatch: ' + sums + '. Verification unresolved; stop. Do not retry or advance boards.');
+  ui.log(readback ? result : 'User MAT checksum only; flash contents were not read back.', readback ? 'ok' : 'dim');
 }
 
 /**
@@ -319,8 +351,9 @@ export async function flashFirmware(t, opts) {
 
   await t.open(19200);
   await step0Sync(t, target, ui);
-  await step1ModelId(t, ui);
+  const device = await step1ModelId(t, ui);
   await step2Readiness(t, ui);
+  await checkUserMat(t, device, ui);
 
   if (dryRun) {
     ui.log('DRY RUN OK — handshake complete. No erase, write or readback sent.', 'ok');
@@ -339,9 +372,7 @@ export async function flashFirmware(t, opts) {
   await pollStatus(t, '#3', ui);
   await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
   await transfer(t, firmware, ui);
-  await completion(t, ui, byteSum(firmware));
-  if (readback) await verifyReadback(t, firmware, ui);
-  else ui.log('User MAT checksum only; flash contents were not read back.', 'dim');
+  await verifyProgrammed(t, firmware, readback, ui);
 
   ui.log('Firmware written successfully.', 'ok');
   ui.log('Power OFF' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +

@@ -24,7 +24,8 @@ for (const [name, delay, response, expected] of [
       readExactly(n, timeout) {
         switch (commands.at(-1)) {
           case 0x55: return [0xe6];
-          case 0x20: return packet(0x30, 15, 1, 13, 52, 67, 48, 51, ...new Array(9).fill(0));
+          case 0x20: return packet(0x30, 15, 1, 13, ...Buffer.from('4C03R5F61653R'));
+          case 0x25: return packet(0x35, 9, 1, 0, 0, 0, 0, 0, 5, 255, 255);
           case 0x27: return packet(0x37, 2, 0, 128);
           case 0x40:
             if (response === null) throw new Error('disconnected');
@@ -39,7 +40,7 @@ for (const [name, delay, response, expected] of [
     const run = flashFirmware(radio, { target: 'main', firmware, dryRun: !expected });
     if (expected) await assert.rejects(run, expected);
     else await run;
-    const want = [0, 0x55, 0x20, 0x27];
+    const want = [0, 0x55, 0x20, 0x27, 0x25];
     if (expected) want.push(0x10, 0x11, 0x3f, 6, 0x40);
     if (response === 6 && delay <= 10000) want.push(0x4f);
     assert.deepEqual(commands, want);

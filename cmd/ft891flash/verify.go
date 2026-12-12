@@ -40,23 +40,43 @@ func prepareImage(path, target, expected string) ([]byte, error) {
 
 // Only called after the final programming ACK, on the same open port.
 func verifyProgrammed(port serial.Port, image []byte, readback bool) error {
-	if err := stepCompletion(port, byteSum(image)); err != nil {
+	// A malformed completion is terminal. A different but well-framed
+	// total still permits the requested same-session byte comparison.
+	reported, err := stepCompletion(port)
+	if err != nil {
 		return err
 	}
-	if !readback {
-		fmt.Println("User MAT checksum only; flash contents were not read back.")
-		return nil
+	raw := byteSum(image)
+	sums := fmt.Sprintf("User MAT 0x%08X, raw image 0x%08X", reported, raw)
+	fmt.Println("  " + sums)
+	result := "No readback requested."
+	if readback {
+		if err := verifyReadback(port, image); err != nil {
+			return fmt.Errorf("%s; %w", sums, err)
+		}
+		result = "Readback matched all 384 KiB byte for byte."
 	}
+	if reported != raw {
+		return fmt.Errorf("%s User MAT sum mismatch: %s. Verification unresolved; stop. Do not retry or advance boards.", result, sums)
+	}
+	if readback {
+		fmt.Println(result)
+	} else {
+		fmt.Println("User MAT checksum only; flash contents were not read back.")
+	}
+	return nil
+}
+
+func verifyReadback(port serial.Port, image []byte) error {
 	fmt.Println("Experimental User MAT readback; keep power on until complete.")
 	for addr := 0; addr < firmwareSize; addr += readSize {
 		if err := compareBlock(port, addr, image[addr:addr+readSize]); err != nil {
-			return fmt.Errorf("programmed and checksum matched, but readback failed at 0x%05X: %w", addr, err)
+			return fmt.Errorf("readback failed at 0x%05X: %w", addr, err)
 		}
 		if (addr+readSize)%(32*readSize) == 0 {
 			fmt.Printf("  Read back %d / %d bytes\n", addr+readSize, firmwareSize)
 		}
 	}
-	fmt.Println("User MAT readback matched all 384 KiB byte for byte.")
 	return nil
 }
 
