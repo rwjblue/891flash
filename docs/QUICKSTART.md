@@ -143,6 +143,12 @@ PANEL digest, every ACK and the exact PC total below, not byte readback.
 A checksum can miss compensating errors. This path is not bench-qualified
 and is never a fallback. Use fresh physical entry for each attempt.
 
+The separate hosted `inspectPanelMap` diagnostic takes no image. Like
+`ft891inspect`, it sends only sync, product, unit, User MAT and map inquiries.
+It requires exactly 117 bytes (two length bytes), a valid checksum and all
+14 expected ranges. Save the counts and first/last host read times, then
+stop. It cannot identify MAIN, read firmware or qualify a later write.
+
 ## Connecting a radio
 
 Follow the applicable Yaesu instructions for stable power, cabling, switch

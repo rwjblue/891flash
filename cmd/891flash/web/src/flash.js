@@ -179,10 +179,12 @@ async function checkUserMat(t, ui, report) {
       throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
     return;
   }
-  if (first !== 0 || (last !== FIRMWARE_SIZE - 1 && last !== 0x7ffff))
+  if (first !== 0 || (last !== FIRMWARE_SIZE - 1 && (report.strictMap || last !== 0x7ffff)))
     throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
   report.phase = 'erase-map';
   await inspectBlocks(t, ui, report);
+  if (report.strictMap && (report.blockLengthBytes !== 2 || report.mapReply.receivedBytes !== 117))
+    throw new Error('Expected a 117-byte erase map with a two-byte length');
   if (last !== FIRMWARE_SIZE - 1 || report.eraseBlocks.length !== 14)
     throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
   let next = 0;
@@ -192,6 +194,7 @@ async function checkUserMat(t, ui, report) {
       throw new Error('Unexpected erase block ' + i + '; stopped before erase');
     next += length;
   }
+  report.mapValidated = true;
 }
 
 // REJ09B0413-0200 pp. 1073–74, 1082 disagree on length width. All
@@ -454,6 +457,55 @@ export async function flashFirmware(t, opts) {
   return flashMcu(t, opts, false);
 }
 
+// An independent, terminal operation. No image, writer options, selection,
+// reopening, or continuation token. Only the initial sync zeros can repeat.
+export async function inspectPanelMap(t, { ui = {} } = {}) {
+  const report = { schema: 1, target: 'panel', verification: 'map-only', dryRun: true,
+    readback: false, eraseAttempted: false, strictMap: true, eraseMapRequested: true,
+    phase: 'sync', outcome: 'stopped' };
+  const sequence = [0x55, 0x20, 0x27, 0x25, 0x26];
+  let probes = 0, next = 0;
+  const port = {
+    clearInput: () => t.assertNoInput(),
+    send(bytes) {
+      t.assertNoInput();
+      if (bytes.length !== 1) throw new Error('Not a single boot inquiry');
+      if (next === 0 && bytes[0] === 0 && probes < 20) probes++;
+      else if (probes && next < sequence.length && bytes[0] === sequence[next]) next++;
+      else throw new Error('Unexpected boot inquiry');
+      return t.send(bytes);
+    },
+    readExactly: (n, timeout) => t.readExactly(n, timeout),
+  };
+  const started = performance.now();
+  try {
+    await t.open(19200);
+    await inquire(port, 'panel', makeUI(ui), report);
+    if (!report.mapValidated || next !== sequence.length || (await t.drainTail(1, 20)).length)
+      throw new Error('Incomplete inquiry or trailing data');
+    t.assertNoInput();
+    report.outcome = 'inquiries-complete';
+    return report;
+  } catch (cause) {
+    // The underlying protocol/driver exception can contain raw replies.
+    throw new Error('PANEL inquiry stopped at ' + report.phase + '. No selection or write.', { cause });
+  } finally {
+    report.elapsedMs = Math.round(performance.now() - started);
+    try { ui.diagnostics?.(report); } catch { /* independent of the result */ }
+  }
+}
+
+async function inquire(t, target, ui, report) {
+  await step0Sync(t, target, ui);
+  report.baud = 19200;
+  report.phase = 'device';
+  report.device = await step1ModelId(t, ui);
+  report.phase = 'programming-unit';
+  await step2Readiness(t, ui, report);
+  report.phase = 'user-mat';
+  await checkUserMat(t, ui, report);
+}
+
 // Separate hosted-browser contract, never inferred from readback:false. The
 // ordinary PANEL entry point remains a map diagnostic with writes blocked.
 export async function flashPanelChecksum(t, opts) {
@@ -525,14 +577,7 @@ async function runFirmware(t, opts, report, shortPanel) {
     ui.log('PANEL short inquiries: no erase map or byte readback.', 'dim');
   report.phase = 'sync';
   await t.open(19200);
-  await step0Sync(t, target, ui);
-  report.baud = 19200;
-  report.phase = 'device';
-  report.device = await step1ModelId(t, ui);
-  report.phase = 'programming-unit';
-  await step2Readiness(t, ui, report);
-  report.phase = 'user-mat';
-  await checkUserMat(t, ui, report);
+  await inquire(t, target, ui, report);
   if (shortPanel && (await t.drainTail(1, 20)).length)
     throw new Error('Unexpected data after PANEL inquiries');
 
