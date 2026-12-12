@@ -13,7 +13,7 @@ its two functions `scope_set()` / `scope_read_raw()` are the entire wire protoco
 > 3rd-IF (the ~24 kHz stream the DSP already works in), so its span is fixed at **±24 kHz**
 > about the dial — it is not a wideband bandscope and does not tune the radio.
 
-> **Before use:** Check the [reported stock CAT RAM overlap](https://github.com/fventuri/891flash/issues/7). Reading a spectrum does not establish that the buffers are safe.
+> Scope v1.1 in this branch [moves the MAIN buffers](https://github.com/fventuri/891flash/pull/13) to avoid stock CAT RAM. Check which version you have.
 
 > **Installing:** this patch has both a MAIN and a **DSP (`.dat`) target** — the first patch
 > to touch the DSP — so you must apply/flash it with a build of **`891flash` / `ft891patch`

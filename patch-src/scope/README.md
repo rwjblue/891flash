@@ -31,6 +31,7 @@ Two cooperating pieces:
 | `caveA_live.s` | MAIN @0x2FD00 | RX-ISR hook body (routes spectrum capture / peek / stock) |
 | `caveB_scope.s` | MAIN @0x2FE00 | `ZS` dispatch: `ZS1` peek, `ZS2` RAM read, `ZS3` arm, `ZS7` read |
 | `dsp_cave_fft.asm` | DSP @0x1183F000 | the FFT spectrum engine + de-comb (TMS320C674x / C6x) |
+| `ram.inc` | — | MAIN scratch, capture and spectrum buffers above stock CAT RAM (see [ledger](../../docs/ram_main.tsv)) |
 | `mk.sh` | — | assemble one H8S cave `.s` at a load VMA → flat `.bin` |
 | `build_cave_fft.py` | — | pack the DSP cave blob (`rec8`) from the `asm6x` listing |
 | `splice_main.py` | — | *(reference)* splice the 5 caves + 3 hooks into a stock MAIN `.bin` |
@@ -56,8 +57,8 @@ redirects. Requires:
 
 ## Prepare files offline
 
-> Review [issue #7](https://github.com/fventuri/891flash/issues/7) before use:
-> the scope buffers may overlap active stock CAT RAM.
+> v1.1 moves the scope buffers above stock CAT RAM to address [issue #7](https://github.com/fventuri/891flash/issues/7).
+> Don't assume earlier hardware reports cover this allocation.
 
 With `ft891patch` on PATH, set `FW` to a private folder containing your
 **decoded** MAIN and official DSP inputs, and `OUT` to another private

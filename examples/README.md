@@ -8,8 +8,8 @@ A live **±24 kHz DSP-FFT panadapter + waterfall** for the FT-891, read entirely
 a working reference client for the **`ZS`** verb added by
 [`../patches/ft891_scope.patch.json`](../patches/ft891_scope.patch.json).
 
-This is a **live CAT client**, not a simulator or installer. Check [the
-scope RAM issue](https://github.com/fventuri/891flash/issues/7) first.
+This is a **live CAT client**, not a simulator or installer. Check which scope revision you use: [v1.1 moves the
+MAIN buffers](https://github.com/fventuri/891flash/pull/13).
 It requires both patched boards. Close other CAT clients, select the Enhanced
 port, match the baud rate, and run from this directory in a Python 3 virtual
 environment. Replace the example device name with your own.

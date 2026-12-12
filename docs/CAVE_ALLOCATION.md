@@ -99,8 +99,8 @@ if cur<hi: print(f'free [0x{cur:05X}, 0x{hi:05X}) ({hi-cur} B)')
 
 The scope patch illustrates why placement matters. Its five MAIN caves
 span `[0x2F860, 0x300D6)`. Two initially overlapped smaller patches;
-moving them to `0x2FD00` and `0x2FE00` removed those file collisions. See
-also the [reported runtime conflict](https://github.com/fventuri/891flash/issues/7).
+moving them to `0x2FD00` and `0x2FE00` removed those file collisions. Scope v1.1
+also moves the RAM buffers to address the [CAT conflict](https://github.com/fventuri/891flash/issues/7).
 Check the whole ledger before using a high address: other projects reserve
 space here too.
 
@@ -129,7 +129,7 @@ half-open `[from_hex, to_hex)` TSV format to track non-flash state:
 
 - [`ram_main.tsv`](ram_main.tsv) — MAIN RAM claimed by patches (notably
   the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
-  `0xFF2EA0`–`0xFF2EE8` and `0xFF6000`–`0xFF6408`).
+  `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`).
 - [`fram.tsv`](fram.tsv) — external FRAM (`MB85RS256A`, 32 KB) claimed by
   patches for persistent settings (currently `0x5600`–`0x560E` for Per-Mode Soft
   Keys).

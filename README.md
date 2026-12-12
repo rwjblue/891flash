@@ -26,9 +26,13 @@ macOS, Linux, and the Raspberry Pi.
 Plus the **patches** themselves (JSON), their **source code**, and docs on the
 patch format and how to write your own.
 
-## Quick start (from a release)
+## Quick start
 
-- **Radio owners:** [Verify a release and try the browser UI](docs/QUICKSTART.md)
+Build `rwjblue/combined-fixes` from source for the image checks, readback
+option and patch revisions described here. Upstream releases can differ.
+Use the guide shipped with your build.
+
+- **Radio owners:** [Try the browser UI](docs/QUICKSTART.md)
    with the radio disconnected. Keep the bundled `patches/` directory next to
    `891flash`. The app runs on localhost; serial access needs a browser with
    Web Serial support, such as desktop Chrome or Edge.
@@ -45,7 +49,7 @@ patch format and how to write your own.
 One Go module, four commands. Requires Go 1.21+.
 
 ```sh
-git clone https://github.com/fventuri/891flash
+git clone --branch rwjblue/combined-fixes https://github.com/rwjblue/891flash
 cd 891flash
 go build -o dist/ ./cmd/...           # write all four executables
 ./dist/891flash -patches ./patches    # launch from the repo root
@@ -72,6 +76,7 @@ catalog against the bundled JSON:
 ```sh
 mise install
 mise run check
+node --test cmd/891flash/*.test.mjs  # browser logic, Node 22.7+
 mise run build   # binaries go in dist/
 ```
 

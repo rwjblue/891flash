@@ -88,13 +88,13 @@ Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `
   decoded input hash and **first patch**. Other patches lacking that board
   are skipped. The browser uses the selected board; `-target` also bypasses
   automatic selection. Neither is a substitute for checking your inputs.
-- **`base_sha256` and `expect`.** For each applicable patch the tools compare
-  the current image to its base hash. A mismatch requires every region to
-  have matching `expect` bytes. A supplied `expect` is checked even on a hash
-  match. Local byte matches do not establish the identity of the whole image.
-- **`result_sha256`** is optional. The CLI checks it when given one `-patch`;
-  the browser checks it when one selected patch applies to that board.
-  A standalone result hash is **not** a checksum of a combined stack.
+- **`base_sha256` and `base_size`.** Every applicable target must match the
+  original input, even with an explicit target or several patches.
+- **`expect`.** The tools check these bytes against the running image when
+  supplied. Every region after the first applicable patch must have them.
+  That puts Quick Dial v1.4 first on MAIN. Apply DSP patches individually.
+- **`result_sha256`** is optional. Both tools check it when exactly one
+  patch applies to the board. A skipped patch doesn't count.
 - **Collisions.** Overlapping writes in the same invocation are rejected.
 - **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
   be present among the patches targeting that board, and any pair where either patch
@@ -148,8 +148,8 @@ ft891customlogo patch  --png logo.png --out mylogo.patch.json --name "My Call"
 
 Use one invocation per board. Put a patch matching the stock image first.
 Repeat `-patch` in application order; `requires` checks presence, not order,
-and never downloads dependencies. Check that every later region has `expect`
-if its base hash won't match the running image. Even with separate caves, check for shared hooks, RAM and FRAM.
+and never downloads dependencies. Check that every later region has `expect`.
+Even with separate caves, check for shared hooks, RAM and FRAM.
 Test the behavior of the whole stack.
 
 Apply a stack:
@@ -159,8 +159,8 @@ Apply a stack:
 ft891patch patch -in AH065_M_V0110.bin -patch a.patch.json -patch b.patch.json -out out.bin
 ```
 
-Or select the whole set in the web app. **Dry run skips patch application.**
-To inspect a stack without a radio, prepare a local file with `ft891patch`.
+Or select the whole set in the web app. Use **Check image offline** to
+apply and validate the stack without opening a serial port.
 
 ## Checklist before publishing
 

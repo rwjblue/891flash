@@ -30,6 +30,7 @@ export class WebSerialTransport {
   }
 
   _start() {
+    this._readError = null;
     this.buf = new Uint8Array(0);
     this._waiter = null;
     this._writer = this.port.writable.getWriter();
@@ -42,14 +43,19 @@ export class WebSerialTransport {
     try {
       while (this._pumping) {
         const { value, done } = await this._reader.read();
-        if (done) break;
+        if (done) throw new Error('serial input closed');
         if (value && value.length) {
           const m = new Uint8Array(this.buf.length + value.length);
           m.set(this.buf); m.set(value, this.buf.length); this.buf = m;
-          if (this._waiter) { const w = this._waiter; this._waiter = null; w(); }
+          if (this._waiter) this._waiter();
         }
       }
-    } catch (_) { /* reader cancelled on teardown */ }
+    } catch (err) {
+      if (this._pumping) {
+        this._readError = err;
+        if (this._waiter) this._waiter();
+      }
+    }
   }
 
   async send(bytes) {
@@ -62,11 +68,17 @@ export class WebSerialTransport {
   async readExactly(n, timeoutMs) {
     const deadline = performance.now() + timeoutMs;
     while (this.buf.length < n) {
+      if (this._readError) throw this._readError;
       const rem = deadline - performance.now();
       if (rem <= 0) break;
       await new Promise((res) => {
-        this._waiter = res;
-        setTimeout(() => { if (this._waiter === res) { this._waiter = null; res(); } }, rem);
+        const wake = () => {
+          clearTimeout(timer);
+          this._waiter = null;
+          res();
+        };
+        const timer = setTimeout(wake, rem);
+        this._waiter = wake;
       });
     }
     if (this.buf.length < n) return null;
