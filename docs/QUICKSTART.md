@@ -136,12 +136,21 @@ retry in the same loader session, change target to MAIN, or use an older
 writer to bypass the stop.
 
 The [hosted study](https://github.com/rwjblue/ft-891-firmware-study/issues/215)
-uses a separate experimental browser entry point, `flashPanelChecksum`.
+uses separate experimental browser entries for short inquiries and writes.
 It checks the exact product, unit and one 384 KiB User MAT on both dry and
 live runs, without requesting the erase map. A write requires the pinned
 PANEL digest, every ACK and the exact PC total below, not byte readback.
 A checksum can miss compensating errors. This path is not bench-qualified
 and is never a fallback. Use fresh physical entry for each attempt.
+
+The hosted live writer, `flashPanelVerified`, accepts only an explicit
+compatibility-or-full or full-required contract. There is **no production
+recognizer or qualified profile**. Absent means no evidence, not detected
+stock. Only deliberate compatibility can proceed. A full job stops before
+selection. In synthetic tests a current, qualified relay and loader instead
+require a fresh map, the exact total and every byte in one open session,
+even for stock PANEL. A failed check never changes the contract. Run
+`node --test cmd/891flash/*.test.mjs` offline; these ports are simulated.
 
 The separate hosted `inspectPanelMap` diagnostic takes no image. Like
 `ft891inspect`, it sends only sync, product, unit, User MAT and map inquiries.

@@ -131,6 +131,19 @@ export class WebSerialTransport {
     this._start();
   }
 
+  // A hosted PANEL write is not settled until cleanup finishes. Keep the
+  // disconnect listener through close; don't turn a failed close into success.
+  async closeChecked() {
+    try {
+      this.assertNoInput();
+      await this._teardown();
+      await this.port.close();
+      this.assertNoInput();
+    } finally {
+      this.port.removeEventListener?.('disconnect', this._disconnect);
+    }
+  }
+
   async close() {
     this.port.removeEventListener?.('disconnect', this._disconnect);
     await this._teardown();
