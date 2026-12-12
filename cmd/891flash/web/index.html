@@ -38,7 +38,7 @@
 </head>
 <body>
 <h1>891flash</h1>
-<p class="tag">Flash FT-891 MAIN / panel / DSP firmware from the browser over WebSerial.
+<p class="tag">Flash FT-891 MAIN / DSP firmware or inspect PANEL from the browser over WebSerial.
   Chrome/Edge or Firefox 151+. Runs offline.</p>
 
 <!-- 1 · firmware folder -->
@@ -99,7 +99,7 @@
     <label><input type="checkbox" id="dry" checked> Dry run (validate image and handshake, no erase/write)</label>
   </div>
   <div class="row">
-    <span class="muted">MAIN and PANEL writes require a full 384 KiB readback. Keep power and USB connected until verification ends. This is not a backup.</span>
+    <span class="muted">PANEL is preflight and dry run only. MAIN writes require a full 384 KiB readback. Keep power and USB connected until verification ends. This is not a backup.</span>
   </div>
   <div id="dryOff" class="warn danger hidden">Dry run is OFF — Flash will ERASE and WRITE the selected target.</div>
   <div class="row" style="margin-top:.6rem">
@@ -122,7 +122,7 @@ import { applyPatches, validatePatchDeps } from './src/patch.js';
 const $ = (id) => document.getElementById(id);
 const ENTRY = {
   main:  'MAIN entry: rear PGM slide switch LEFT, then power on (blank display; do NOT press POWER).',
-  panel: 'PANEL entry: slide switch RIGHT; hold [PWR/LOCK]+[BAND]+[FAST] at power-on (TX/BUSY LED orange).',
+  panel: 'PANEL writes blocked: long replies through MAIN are unverified. Fresh dry run only: slide switch RIGHT; hold [PWR/LOCK]+[BAND]+[FAST] at power-on (TX/BUSY LED orange).',
   dsp:   'DSP entry: slide switch RIGHT; hold [PWR/LOCK]+[F]+[C] at power-on (display reads "DSP WRITE MODE").',
 };
 
@@ -401,7 +401,7 @@ function renderEntry() {
   else e.classList.add('hidden');
 }
 function updateFlashEnabled() {
-  $('flash').disabled = st.busy || !(st.port && st.target);
+  $('flash').disabled = st.busy || !(st.port && st.target) || (st.target === 'panel' && !$('dry').checked);
   $('preflight').disabled = st.busy || !st.target;
   $('pickPort').disabled = $('dry').disabled = st.busy;
   $('report').disabled = st.busy || !lastReport;
@@ -442,7 +442,7 @@ $('flash').addEventListener('click', () => run(false));
 
 async function run(offline) {
   const t = st.target, port = st.port, dry = $('dry').checked;
-  if (st.busy || !t || (!offline && !port)) return;
+  if (st.busy || !t || (!offline && (!port || (t === 'panel' && !dry)))) return;
   const expected = $('expected').value;
   const readback = !offline && !dry && t !== 'dsp';
   if (!offline && !dry && !confirm('ERASE and write ' + t.toUpperCase() + '? Check the physical radio, its entry mode and Enhanced USB port. A boot reply cannot identify the individual radio or board.')) return;

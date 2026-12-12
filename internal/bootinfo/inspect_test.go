@@ -119,6 +119,45 @@ func TestBadDeviceAndUnit(t *testing.T) {
 		}
 	}
 }
+
+type delayedMap struct {
+	*port
+	budget time.Duration
+}
+
+func (p *delayedMap) SetReadTimeout(d time.Duration) error {
+	if d <= 0 || d > p.budget {
+		panic("map deadline reset")
+	}
+	p.budget = d
+	return nil
+}
+
+func (p *delayedMap) Read(b []byte) (int, error) {
+	if p.Reader.Len() == 117-32 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	return p.port.Read(b)
+}
+
+func TestMapProgress(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 32, 116, 117} {
+		p := &delayedMap{&port{Reader: bytes.NewReader(blockPacket(2, 14)[:n])}, 500 * time.Millisecond}
+		var info Info
+		err := blocks(p, &info)
+		m := info.MapReply
+		if (err == nil) != (n == 117) || !bytes.Equal(p.commands, []byte{0x26}) || m == nil || m.ReceivedBytes != n || m.ElapsedMS < m.LastMS {
+			t.Fatalf("%d: %+v, %v", n, m, err)
+		}
+		if n < 3 && m.ExpectedBytes != 0 || n >= 3 && m.ExpectedBytes != 117 || n == 117 && m.LastMS-m.FirstMS < 10 {
+			t.Fatalf("%d: invalid progress %+v", n, m)
+		}
+		if n < 117 && info.EraseBlocks != nil {
+			t.Fatal("accepted partial geometry")
+		}
+	}
+}
+
 func TestBlockInquiryStops(t *testing.T) {
 	good := blockPacket(2, 14)
 	bad := bytes.Clone(good)

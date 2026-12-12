@@ -191,6 +191,16 @@ func TestReadbackRequiredBeforeConnecting(t *testing.T) {
 	}
 }
 
+func TestPanelWriteBlockedBeforeOpen(t *testing.T) {
+	image := make([]byte, firmwareSize)
+	binary.BigEndian.PutUint32(image, 0x10f6)
+	r := newReport("panel", image, false, true, true)
+	err := r.writeFirmware("", image)
+	if err == nil || !strings.Contains(err.Error(), "PANEL writes blocked") || r.Phase != "preflight" || r.EraseAttempted {
+		t.Fatalf("expected preflight stop: %+v, %v", r, err)
+	}
+}
+
 func TestPanelReadback(t *testing.T) {
 	// Match stock PANEL's aggregate only. No hardware sum has been observed.
 	image := make([]byte, firmwareSize)

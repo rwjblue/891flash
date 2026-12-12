@@ -47,7 +47,7 @@ function radio(overrides = {}) {
 }
 
 test('programming requires readback, a final ACK and valid User MAT framing', async () => {
-  const run = (r) => flashFirmware(radio(r), { target: 'panel', firmware: image(0x10f6), readback: true });
+  const run = (r) => flashFirmware(radio(r), { target: 'main', firmware: image(), readback: true });
   for (const [target, vector] of [['main', 0x7c8], ['panel', 0x10f6]]) {
     await assert.rejects(flashFirmware({}, { target, firmware: image(vector) }), /requires same-session readback/);
   }
@@ -170,12 +170,63 @@ test('preflight binds the final bytes to a board and takes a private copy', asyn
   assert.match(logs.join(' '), /Handshake only: no image/);
 });
 
-// Synthetic totals: #190 MAIN and the stock PANEL PC calculation, not a
-// PANEL hardware observation. Use compensating corruption in the final block.
+test('PANEL can validate an image but cannot start a write, even with readback', async () => {
+  const firmware = image(0x10f6);
+  for (let i = 4, left = 0x056805cc - 0x10 - 0xf6 - 255; left > 0; i++) {
+    firmware[i] = Math.min(255, left);
+    left -= firmware[i];
+  }
+  let report;
+  const opts = { target: 'panel', firmware, expected: 'panel:' + await sha256hex(firmware),
+    ui: { diagnostics: d => { report = d; } } };
+  await assert.rejects(flashFirmware({}, { ...opts, readback: true }), /PANEL writes blocked/);
+  assert.equal(report.phase, 'preflight');
+  assert.equal(report.outcome, 'stopped');
+  assert.equal(report.eraseAttempted, false);
+  await flashFirmware(radio(), { ...opts, dryRun: true });
+  assert.equal(report.expectedSum, 0x076605cc); // PC prediction only
+  assert.equal(report.outcome, 'inquiries-complete');
+  assert.equal(report.matchedBytes, 0);
+});
+
+test('PANEL dry run reports incomplete and delayed map frames without sending another command', async () => {
+  for (const length of [0, 1, 2, 32, 116, 117]) {
+    const t = radio({ 0x26: blockMap().slice(0, length) });
+    const commands = [], send = t.send.bind(t), read = t.readExactly.bind(t);
+    t.send = b => { commands.push(b[0]); send(b); };
+    let report, offset = 0, budget = 500;
+    t.readExactly = async (n, timeout) => {
+      if (t.cmd === 0x26) {
+        assert.ok(timeout <= budget);
+        budget = timeout;
+        if (offset === 32 && length > offset) await new Promise(resolve => setTimeout(resolve, 15));
+        if (offset === length) return null;
+        offset += n;
+      }
+      return read(n, timeout);
+    };
+    const run = flashFirmware(t, { target: 'panel', dryRun: true,
+      ui: { diagnostics: d => { report = d; } } });
+    if (length < 117) await assert.rejects(run, /timeout or truncated/);
+    else await run;
+    assert.deepEqual(commands, [0, 0x55, 0x20, 0x27, 0x25, 0x26]);
+    assert.equal(report.phase, 'erase-map');
+    assert.equal(report.outcome, length === 117 ? 'inquiries-complete' : 'stopped');
+    assert.equal(report.eraseAttempted, false);
+    assert.equal(report.mapReply.receivedBytes, length);
+    assert.equal(report.mapReply.expectedBytes, length < 3 ? undefined : 117);
+    if (length > 32) assert.ok(report.mapReply.lastMs - report.mapReply.firstMs >= 10);
+    assert.ok(report.mapReply.elapsedMs >= report.mapReply.lastMs);
+    if (length < 117) assert.equal(report.eraseBlocks, undefined);
+  }
+});
+
+// Synthetic totals: original and subsequent #190 MAIN builds. Use
+// compensating corruption in the final block.
 for (const [target, vector, rawTotal, pcTotal] of [
   ['main', 0x7c8, 0x03f60950, 0x05f40950],
-  ['panel', 0x10f6, 0x056805cc, 0x076605cc],
-]) test(target + ': require the updater total and every readback byte', async () => {
+  ['main', 0x7c8, 0x03f60fde, 0x05f40fde],
+]) test(target + ' ' + rawTotal.toString(16) + ': require the updater total and every readback byte', async () => {
   const firmware = image(vector);
   for (let i = 4, left = rawTotal - (vector >> 8) - (vector & 255) - 255; left > 0; i++) {
     firmware[i] = Math.min(255, left);
@@ -248,7 +299,7 @@ for (const [target, vector, rawTotal, pcTotal] of [
       await run;
       assert.match(logs.join(' '), /Readback matched all 384 KiB/);
       assert.equal(report.expectedSum, pcTotal);
-      assert.equal(report.baud, target === 'panel' ? 19200 : 57600);
+      assert.equal(report.baud, 57600);
       assert.equal(report.sumDelta, 0x01fe0000);
       assert.equal(target + ':' + report.imageSha256, expected);
       assert.equal(report.vector, vector);

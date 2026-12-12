@@ -21,13 +21,24 @@ type Area struct {
 	Last  uint32 `json:"last"`
 }
 
+// MapReply counts host reads, including an incomplete frame. ExpectedBytes
+// is the declared frame size, not evidence of valid geometry or a checksum.
+type MapReply struct {
+	ReceivedBytes int   `json:"receivedBytes"`
+	ExpectedBytes int   `json:"expectedBytes,omitempty"`
+	FirstMS       int64 `json:"firstMs"`
+	LastMS        int64 `json:"lastMs"`
+	ElapsedMS     int64 `json:"elapsedMs"`
+}
+
 type Info struct {
-	LastInquiry      string `json:"lastInquiry,omitempty"`
-	Device           string `json:"device,omitempty"`
-	UnitBytes        uint16 `json:"unitBytes,omitempty"`
-	UserMAT          *Area  `json:"userMat,omitempty"`
-	BlockLengthBytes int    `json:"blockLengthBytes,omitempty"`
-	EraseBlocks      []Area `json:"eraseBlocks,omitempty"`
+	MapReply         *MapReply `json:"mapReply,omitempty"`
+	LastInquiry      string    `json:"lastInquiry,omitempty"`
+	Device           string    `json:"device,omitempty"`
+	UnitBytes        uint16    `json:"unitBytes,omitempty"`
+	UserMAT          *Area     `json:"userMat,omitempty"`
+	BlockLengthBytes int       `json:"blockLengthBytes,omitempty"`
+	EraseBlocks      []Area    `json:"eraseBlocks,omitempty"`
 }
 
 // A single allowlist for every byte this package can send. Never echo device
@@ -55,6 +66,12 @@ func send(p serial.Port, cmd byte) error {
 
 // A single deadline covers the whole reply, even on fragmented input.
 func read(p serial.Port, dst []byte, until time.Time) error {
+	return readFrame(p, dst, until, nil)
+}
+
+const mapTimeout = 500 * time.Millisecond
+
+func readFrame(p serial.Port, dst []byte, until time.Time, stats *MapReply) error {
 	for len(dst) > 0 {
 		remaining := time.Until(until)
 		if remaining <= 0 {
@@ -64,6 +81,17 @@ func read(p serial.Port, dst []byte, until time.Time) error {
 			return err
 		}
 		n, err := p.Read(dst)
+		if stats != nil && n > 0 {
+			elapsed := time.Since(until.Add(-mapTimeout))
+			if stats.ReceivedBytes == 0 {
+				stats.FirstMS = elapsed.Milliseconds()
+			}
+			stats.ReceivedBytes += n
+			stats.LastMS = elapsed.Milliseconds()
+			if elapsed >= mapTimeout && err == nil {
+				return io.ErrUnexpectedEOF
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -149,18 +177,22 @@ func blocks(p serial.Port, info *Info) error {
 	if err := send(p, 0x26); err != nil {
 		return err
 	}
-	until := time.Now().Add(500 * time.Millisecond)
+	start := time.Now()
+	until := start.Add(mapTimeout)
+	stats := &MapReply{}
+	info.MapReply = stats
+	defer func() { stats.ElapsedMS = time.Since(start).Milliseconds() }()
 	var buf [4 + 1 + 24*8 + 1]byte
-	if err := read(p, buf[:2], until); err != nil {
+	if err := readFrame(p, buf[:2], until, stats); err != nil {
 		return err
 	}
 	if buf[0] != 0x36 {
-		return fmt.Errorf("unexpected erase map marker 0x%02X", buf[0])
+		return fmt.Errorf("unexpected erase map marker")
 	}
 	width := 1
 	for buf[width] == 0 && width < 3 {
 		width++
-		if err := read(p, buf[width:width+1], until); err != nil {
+		if err := readFrame(p, buf[width:width+1], until, stats); err != nil {
 			return err
 		}
 	}
@@ -169,7 +201,8 @@ func blocks(p serial.Port, info *Info) error {
 		return fmt.Errorf("invalid erase map length %d", size)
 	}
 	end := width + 1 + size + 1
-	if err := read(p, buf[width+1:end], until); err != nil {
+	stats.ExpectedBytes = end
+	if err := readFrame(p, buf[width+1:end], until, stats); err != nil {
 		return err
 	}
 	count := int(buf[width+1])
@@ -261,6 +294,17 @@ func (info Info) Print(w io.Writer) {
 	}
 	if a := info.UserMAT; a != nil {
 		fmt.Fprintf(w, "User MAT: 0x%06X..0x%06X inclusive\n", a.First, a.Last)
+	}
+	if m := info.MapReply; m != nil {
+		fmt.Fprintf(w, "Erase map reply: %d", m.ReceivedBytes)
+		if m.ExpectedBytes != 0 {
+			fmt.Fprintf(w, "/%d", m.ExpectedBytes)
+		}
+		fmt.Fprintf(w, " bytes in %d ms", m.ElapsedMS)
+		if m.ReceivedBytes > 0 {
+			fmt.Fprintf(w, " (first/last host read %d/%d ms)", m.FirstMS, m.LastMS)
+		}
+		fmt.Fprintln(w)
 	}
 	if info.EraseBlocks != nil {
 		fmt.Fprintf(w, "Erase map: %d blocks (%d-byte length)\n", len(info.EraseBlocks), info.BlockLengthBytes)

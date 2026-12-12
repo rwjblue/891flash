@@ -1,13 +1,13 @@
 // ft891flash - Yaesu FT-891 firmware writer for Linux, Windows and macOS.
 //
-// A Go port of ft891_flash.py. Writes the MAIN, front-panel, or DSP firmware
+// A Go port of ft891_flash.py. Writes MAIN or DSP firmware; PANEL inquiries only
 // over the radio's serial programming interface. Protocol reverse-engineered
 // from YFSW023.exe; see the Python reference and PROTOCOL.md for details.
 //
 // Usage:
 //
 //	ft891flash --main --readback /dev/ttyUSB0 AH065_M_V0110.bin
-//	ft891flash --panel --readback /dev/ttyUSB0 AH065_P_V0101.bin
+//	ft891flash --panel --dry-run /dev/ttyUSB0 AH065_P_V0101.bin
 //	ft891flash --dsp   /dev/ttyUSB0 AH065_V0205.dat
 //	ft891flash --main --dry-run /dev/ttyUSB0     (read-only handshake, no write)
 //	ft891flash --list                            (list serial ports)
@@ -59,10 +59,8 @@ var programBaud = map[string]int{"main": 57600, "panel": 19200}
 
 // Line format: 8-N-2 (TWO stop bits) for every target. YFSW023 sets this
 // unconditionally (FUN_0048ddcc); a USB capture confirms CP210x
-// SET_LINE_CTL=0x0802. It matters for PANEL: that CPU is flashed by the MAIN
-// relaying each byte to it over SSI, and the extra stop bit's idle time lets the
-// relay keep up with a 134-byte block sent back-to-back. MAIN tolerates 8-N-1
-// but we match the official updater anyway.
+// SET_LINE_CTL=0x0802. This paces the host, not the PANEL boot ROM's
+// independent reply through MAIN's polled SCI5 -> SCI4 relay.
 const stopBits = serial.TwoStopBits
 
 // Step 3: 7-byte model-echo packet  [cmd] [len] ["4C03"] [cksum]
@@ -556,6 +554,9 @@ func (r *mcuReport) writeFirmware(portName string, firmware []byte) error {
 	if !dryRun && !r.Readback {
 		return fmt.Errorf("%s requires --readback; stopped before connecting", strings.ToUpper(target))
 	}
+	if !dryRun && target == "panel" {
+		return fmt.Errorf("PANEL writes blocked before connecting: long replies through MAIN are unverified; use --preflight or a fresh --dry-run only")
+	}
 	modeDesc := map[string]string{"main": "PGM SW mode", "panel": "[BAND]+[FAST] mode"}[target]
 	fmt.Printf("FT-891 %s firmware writer  —  %s\n", strings.ToUpper(target), modeDesc)
 	if dryRun {
@@ -698,11 +699,11 @@ func (r *mcuReport) handshakeAndErase(port serial.Port) error {
 func main() {
 	var (
 		fMain      = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
-		fPanel     = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
+		fPanel     = flag.Bool("panel", false, "PANEL: --preflight or fresh --dry-run only; writes blocked")
 		fDSP       = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
 		fDry       = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
 		fPreflight = flag.Bool("preflight", false, "Check a final image without a serial port")
-		fReadback  = flag.Bool("readback", false, "Compare all MCU bytes after programming (required for MAIN and PANEL)")
+		fReadback  = flag.Bool("readback", false, "Compare all MCU bytes after programming (required for MAIN)")
 		expected   string
 		reportPath = flag.String("report", "", "Save MAIN/PANEL diagnostics to a new local JSON file")
 		fList      = flag.Bool("list", false, "List available serial ports and exit")
@@ -817,11 +818,11 @@ func fail(msg string) {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `ft891flash - write FT-891 MAIN, panel or DSP firmware over serial
+	fmt.Fprint(os.Stderr, `ft891flash - write FT-891 MAIN or DSP firmware; PANEL inquiries only
 
 Usage:
   ft891flash --main --readback PORT firmware.bin
-  ft891flash --panel --readback PORT firmware.bin
+  ft891flash --panel --dry-run PORT [firmware.bin] (inquiries only; PANEL writes blocked)
   ft891flash --dsp   PORT firmware.dat
   ft891flash --main --dry-run PORT [firmware.bin]  (handshake; check file if supplied)
   ft891flash --main --preflight firmware.bin       (offline; no port)
@@ -833,7 +834,7 @@ firmware must be exactly 384 KB; DSP firmware is the raw .dat.
 
 Optional --report NEWFILE saves local JSON diagnostics for MAIN/PANEL attempts.
 Optional --expect-sha256 BOARD:SHA256 pins the final image (main, panel or dsp).
---readback compares all 384 KiB after writing (required for MAIN and PANEL).
+--readback compares all 384 KiB after writing (required for MAIN).
 Not a backup: entering programming state erases flash. No standalone reads.
 Flags must come before the PORT/firmware arguments.
 `)

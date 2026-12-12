@@ -6,8 +6,8 @@
 // dropped in later with the same shape: open / send / readExactly / clearInput
 // / reopen / close.
 //
-// All FT-891 targets use 8-N-2 (see ft891flash: the extra stop bit paces the
-// MAIN->panel SSI relay; MAIN tolerates 8-N-1 but we match the official tool).
+// Match YFSW023's 8-N-2 host framing. This can't pace the PANEL boot
+// ROM's replies to MAIN, which relays them over a separate SCI link.
 
 import { sleep } from './util.js';
 

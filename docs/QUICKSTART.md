@@ -120,6 +120,21 @@ The first command stays offline. The second also needs a port and the
 correct programming mode. A CLI dry run without a file checks only the
 handshake. Supply the same digest again when writing.
 
+## PANEL is inquiry-only
+
+Do not start a multi-board installation requiring PANEL. Both writers block
+PANEL before connecting, including for stock images and even with readback
+requested. Offline preflight still works. A fresh PANEL dry run checks all
+four inquiries and stops before selection. A pass is **not** permission to
+write. A short map is a stop, not a reason to substitute known geometry.
+
+A native inquiry received only 32 of 117 map bytes. That does not prove a
+fixed limit. A one-KiB memory read needs a still longer 1,030-byte reply,
+and entering programming mode to try one would already risk erase. The
+host's two stop bits don't pace replies from PANEL through MAIN. Don't
+retry in the same loader session, change target to MAIN, or use an older
+writer to bypass the stop.
+
 ## Connecting a radio
 
 Follow the applicable Yaesu instructions for stable power, cabling, switch
@@ -153,18 +168,17 @@ file and port, and repeat the correct entry procedure.
 Unchecking **Dry run** and clicking **Connect & Flash** authorizes a real
 write. The CLI equivalent for the example is
 `./ft891flash --main --readback /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
-For other boards use `--panel --readback PORT panel.bin` or `--dsp PORT firmware.dat`
-with the matching files. Never interrupt power or USB during a write.
+For DSP use `--dsp PORT firmware.dat` with the matching file. Never interrupt power or USB during a write.
 
 ### Erase and verification
 
-MAIN and PANEL writers wait up to 15 seconds for erase acknowledgement.
+The MAIN writers wait up to 15 seconds for erase acknowledgement.
 **Keep power on if the acknowledgement is missing.** The radio may still be
 erasing. Neither writer retries or sends the image without an acknowledgement.
 Don't start another operation. Once the radio is idle, follow Yaesu's
 recovery instructions for the affected board.
 
-**Experimental — only the MAIN inquiries have been checked on hardware with this tool.** See
+**Experimental — one hosted MAIN write matched the expected total and all readback bytes.** See
 [study #190](https://github.com/rwjblue/ft-891-firmware-study/issues/190).
 On both dry runs and writes, the MCU handshake requires product
 `4C03R5F61653R`, a 128-byte programming unit, one User MAT area from 0
@@ -173,7 +187,7 @@ selection. These checks identify compatible silicon, **not** a particular
 radio, the MAIN vs PANEL board, or checksum coverage. Check the actual
 radio and Enhanced interface and disconnect unrelated radios first.
 
-Both MCU writers require `--readback` (automatic in the browser) and the
+Both MAIN writers require `--readback` (automatic in the browser) and the
 December 2022 YFSW023 PC total: sum the 393,216 unsigned image bytes,
 then add 0x01FE0000. The updater takes this path for MAIN and PANEL.
 No extra bytes are sent or read. This is not a measured PANEL reply:
@@ -187,7 +201,12 @@ stop, not a retry or permission to advance boards. DSP uses neither check.
 For a separate local report use `--report NEWFILE.json` before PORT or
 **Download last MCU diagnostics** after an attempt. The JSON retains
 validated geometry, candidate digest, timing, ACKs, totals, comparison
-progress and stop phase as available. It excludes paths, port identity,
+progress and stop phase as available. At the erase-map phase, `mapReply`
+counts bytes consumed (including header and checksum), expected frame bytes
+once the length is known, and elapsed milliseconds after sending the query.
+First/last times describe host reads, not wire or USB timing; ignore them
+when zero bytes arrived. The single 500 ms deadline never resets for a
+fragment. The report excludes paths, port identity,
 firmware, raw replies and exception text. Review before sharing. If an erase
 was attempted, a missing ACK cannot establish that nothing was erased.
 

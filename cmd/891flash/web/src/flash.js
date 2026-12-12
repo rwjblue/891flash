@@ -193,21 +193,48 @@ async function checkUserMat(t, ui, report) {
 // 165x maps fit in 1 + 24*8 bytes. Observe leading zeros, never re-probe.
 async function inspectBlocks(t, ui, report) {
   await sleep(10); await t.send([0x26]);
-  const deadline = performance.now() + 500;
+  const start = performance.now();
+  const stats = report.mapReply = { receivedBytes: 0, firstMs: 0, lastMs: 0 };
+  // readExactly leaves a partial body buffered on timeout. Count single
+  // bytes for this small, bounded frame only. Times are host consumption,
+  // not USB chunk boundaries or UART timings.
   const read = async n => {
-    const remaining = deadline - performance.now();
-    const bytes = remaining > 0 && await t.readExactly(n, remaining);
-    if (!bytes || bytes.length !== n) throw new Error('Erase map timeout or truncated reply');
-    return bytes;
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const remaining = start + 500 - performance.now();
+      const part = remaining > 0 && await t.readExactly(1, remaining);
+      const elapsed = performance.now() - start;
+      if (part?.length === 1) {
+        out[i] = part[0];
+        if (stats.receivedBytes === 0) stats.firstMs = Math.round(elapsed);
+        stats.receivedBytes++;
+        stats.lastMs = Math.round(elapsed);
+      }
+      if (part?.length !== 1 || elapsed >= 500)
+        throw new Error('Erase map timeout or truncated reply; stop and use a fresh entry for any further inquiry');
+    }
+    return out;
   };
+  try {
+    await readBlocks(read, stats, report);
+  } finally {
+    stats.elapsedMs = Math.round(performance.now() - start);
+    const expected = stats.expectedBytes ? '/' + stats.expectedBytes : '';
+    ui.log('  Erase map reply: ' + stats.receivedBytes + expected + ' bytes in ' + stats.elapsedMs + ' ms', 'dim');
+  }
+  ui.log('  Erase map: ' + report.eraseBlocks.length + ' blocks (' + report.blockLengthBytes + '-byte length)', 'dim');
+}
+
+async function readBlocks(read, stats, report) {
   let [marker, size] = await read(2);
-  if (marker !== 0x36) throw new Error('Unexpected erase map marker 0x' + hex(marker));
+  if (marker !== 0x36) throw new Error('Unexpected erase map marker');
   let width = 1;
   while (size === 0 && width < 3) {
     width++;
     [size] = await read(1);
   }
   if (size < 9 || size > 193 || (size - 1) % 8) throw new Error('Invalid erase map length');
+  stats.expectedBytes = width + size + 2;
   const body = await read(size + 1);
   if (size !== 1 + body[0] * 8 || checksum([marker, size, ...body]))
     throw new Error('Invalid erase block count or checksum');
@@ -216,7 +243,6 @@ async function inspectBlocks(t, ui, report) {
   report.eraseBlocks = Array.from({ length: body[0] }, (_, i) => ({
     first: view.getUint32(1 + 8 * i), last: view.getUint32(5 + 8 * i),
   }));
-  ui.log('  Erase map: ' + body[0] + ' blocks (' + width + '-byte length)', 'dim');
 }
 
 async function step2Readiness(t, ui, report) {
@@ -434,6 +460,8 @@ async function runFirmware(t, opts, report) {
   const firmware = await prepareImage(target, opts, report);
   if (!dryRun && !readback)
     throw new Error(target.toUpperCase() + ' requires same-session readback; stopped before connecting');
+  if (!dryRun && target === 'panel')
+    throw new Error('PANEL writes blocked before connecting: long replies through MAIN are unverified. Use offline preflight or a fresh dry run only.');
   if (firmware) {
     report.imageBytes = firmware.length;
     report.vector = new DataView(firmware.buffer).getUint32(0);
