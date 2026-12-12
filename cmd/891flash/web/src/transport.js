@@ -72,6 +72,11 @@ export class WebSerialTransport {
     await this._writer.write(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes));
   }
 
+  assertNoInput() {
+    if (this._lost || this._readError) throw this._lost || this._readError;
+    if (this.buf.length) throw new Error('Unexpected extra serial input');
+  }
+
   clearInput() { this.buf = new Uint8Array(0); }
 
   /** Read exactly n bytes within timeoutMs; Uint8Array, or null on timeout. */

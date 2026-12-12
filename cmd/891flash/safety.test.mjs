@@ -2,7 +2,7 @@
 import test from 'node:test';
 import { blockMap } from './boot-fixture.mjs';
 import assert from 'node:assert/strict';
-import { flashDsp, flashFirmware, FIRMWARE_SIZE, prepareImage } from './web/src/flash.js';
+import { flashDsp, flashFirmware, flashPanelChecksum, FIRMWARE_SIZE, prepareImage } from './web/src/flash.js';
 import { decodeSFL } from './web/src/sfl.js';
 import { applyPatch, applyPatches, hexToBytes, sha256hex } from './web/src/patch.js';
 import { WebSerialTransport } from './web/src/transport.js';
@@ -30,7 +30,7 @@ function radio(overrides = {}) {
     ...overrides,
   };
   return {
-    open() {}, reopen() {}, clearInput() {}, drainTail() { return []; },
+    open() {}, reopen() {}, clearInput() {}, assertNoInput() {}, drainTail() { return []; },
     send(bytes) { this.cmd = bytes[0] === 0x50 && bytes.length === 6 ? 'end' : bytes[0]; },
     readExactly(n, timeout) {
       const data = this.cmd in replies ? replies[this.cmd] : [6];
@@ -170,7 +170,7 @@ test('preflight binds the final bytes to a board and takes a private copy', asyn
   assert.match(logs.join(' '), /Handshake only: no image/);
 });
 
-test('PANEL can validate an image but cannot start a write, even with readback', async () => {
+test('ordinary PANEL callers cannot start a write, even with readback', async () => {
   const firmware = image(0x10f6);
   for (let i = 4, left = 0x056805cc - 0x10 - 0xf6 - 255; left > 0; i++) {
     firmware[i] = Math.min(255, left);
@@ -219,6 +219,123 @@ test('PANEL dry run reports incomplete and delayed map frames without sending an
     assert.ok(report.mapReply.elapsedMs >= report.mapReply.lastMs);
     if (length < 117) assert.equal(report.eraseBlocks, undefined);
   }
+});
+
+function panelOptions(firmware = image(0x10f6)) {
+  return sha256hex(firmware).then(digest => ({ target: 'panel', firmware,
+    expected: 'panel:' + digest, dryRun: false, readback: false }));
+}
+
+test('only the dedicated PANEL entry accepts a pinned, explicit checksum request', async () => {
+  const opts = await panelOptions();
+  await assert.rejects(flashFirmware({}, opts), /requires same-session readback/);
+  for (const override of [{ target: 'main' }, { target: 'dsp' }, { readback: true },
+    { dryRun: undefined }, { readback: undefined }, { dryRun: 0 }, { expected: '' },
+    { expected: opts.expected.replace('panel', 'main') }, { expected: 'panel:' + '0'.repeat(64) },
+    { firmware: image() }, { firmware: new Uint8Array(12) }, { firmware: undefined }]) {
+    await assert.rejects(flashPanelChecksum({}, { ...opts, ...override }), /options|SHA-256|vector|size|Firmware/);
+  }
+  const stale = radio();
+  delete stale.assertNoInput;
+  await assert.rejects(flashPanelChecksum(stale, opts), /assertNoInput/);
+  assert.equal(stale.cmd, undefined);
+});
+
+const shortInquiries = [0, 0x55, 0x20, 0x27, 0x25];
+const panelCommands = [...shortInquiries, 0x10, 0x11, 0x3f, 6, 0x40, 0x4f, 0x4f,
+  0x4c, 0x4d, 0x4f, 0x43, ...Array(3072).fill(0x50), 'end', 0x4b];
+
+test('PANEL dry run and checksum transfer share only short inquiries and send the pinned snapshot', async () => {
+  // Synthetic bytes with the predicted #215 totals, not a captured reply.
+  const firmware = image(0x10f6);
+  for (let i = 4, left = 0x0566ca93 - 0x10 - 0xf6 - 255; left > 0; i++) {
+    firmware[i] = Math.min(255, left);
+    left -= firmware[i];
+  }
+  for (const dryRun of [true, false]) {
+    const opts = await panelOptions(firmware.slice());
+    const t = radio({ 0x4b: packet(0x5b, 4, 7, 0x64, 0xca, 0x93) });
+    const commands = [], rates = [], logs = [], send = t.send.bind(t);
+    let report, offset = 0;
+    t.open = t.reopen = baud => rates.push(baud);
+    t.send = bytes => {
+      send(bytes);
+      commands.push(t.cmd);
+      if (t.cmd === 0x3f) assert.deepEqual(bytes, [0x3f, 7, 0, 0xc0, 4, 0x56, 2, 4, 2, 0x98]);
+      if (t.cmd === 'end') assert.deepEqual(bytes, [0x50, 255, 255, 255, 255, 0xb4]);
+      if (t.cmd === 0x50) {
+        assert.equal(bytes.length, 134);
+        assert.equal(new DataView(bytes.buffer).getUint32(1), offset);
+        assert.deepEqual(bytes.subarray(5, 133), firmware.subarray(offset, offset + 128));
+        assert.equal(bytes.reduce((a, b) => a + b, 0) & 255, 0);
+        offset += 128;
+      }
+    };
+    const run = flashPanelChecksum(t, { ...opts, dryRun,
+      ui: { log: msg => logs.push(msg), diagnostics: d => { report = d; } } });
+    opts.firmware.fill(0);
+    await run;
+    assert.deepEqual(commands, dryRun ? shortInquiries : panelCommands);
+    assert.deepEqual(rates, dryRun ? [19200] : [19200, 19200]);
+    assert.equal(report.verification, dryRun ? 'inquiries-only' : 'checksum');
+    assert.equal(report.outcome, dryRun ? 'inquiries-complete' : 'complete');
+    assert.equal(report.eraseAttempted, !dryRun);
+    assert.equal(report.endAck, !dryRun);
+    assert.equal(report.blockAcks, dryRun ? 0 : 3072);
+    assert.equal(report.status.length, dryRun ? 0 : 3);
+    assert.equal(report.rawSum, 0x0566ca93);
+    assert.equal(report.expectedSum, 0x0764ca93);
+    assert.equal(report.reportedSum, dryRun ? undefined : report.expectedSum);
+    assert.equal('panel:' + report.imageSha256, opts.expected);
+    assert.equal(report.eraseMapRequested, false);
+    assert.equal(report.readback, false);
+    assert.equal(report.matchedBytes, 0);
+    for (const key of ['eraseBlocks', 'mapReply', 'readbackMs']) assert.ok(!(key in report));
+    assert.doesNotMatch(logs.join(' '), /readback matched/i);
+    if (!dryRun) assert.match(logs.join(' '), /PANEL programmed · checksum matched/);
+  }
+});
+
+test('PANEL stops on the failing command, without retries, a map or byte readback', async () => {
+  const opts = await panelOptions(); // raw 0x205, expected 0x01fe0205
+  const adjusted = packet(0x5b, 4, 1, 0xfe, 2, 5);
+  const bad = adjusted.slice(); bad[6]++;
+  for (const [cmd, reply, pattern] of [
+    [0x20, packet(0x30, 15, 1, 13, ...Buffer.from('4C03R5F61654R')), /Unexpected device/],
+    [0x27, packet(0x37, 2, 0, 64), /unit/], [0x25, null, /timeout/],
+    [0x25, packet(0x35, 9, 2, 0, 0, 0, 0, 0, 5, 255, 255), /one User MAT/],
+    [0x25, packet(0x35, 9, 1, 0, 0, 0, 1, 0, 5, 255, 255), /geometry/],
+    [0x25, packet(0x35, 9, 1, 0, 0, 0, 0, 0, 7, 255, 255), /geometry/],
+    [0x25, new Uint8Array(12), /checksum/], [0x10, null, /ACK/], [0x3f, [0x15], /config: expected 0x06/],
+    [6, null, /echo/], [0x40, null, /unknown.*Keep power on/],
+    [0x4f, packet(0x5f, 2, 0, 1), /error code/], [0x4d, [0x15], /unexpected/],
+    [0x43, null, /ACK/], [0x50, [0x15], /ACK/], ['end', null, /end-of-transfer/],
+    [0x4b, null, /timeout/], [0x4b, packet(0x5a, 4, 1, 0xfe, 2, 5), /header/],
+    [0x4b, packet(0x5b, 3, 1, 0xfe, 2, 5), /header/], [0x4b, bad, /checksum/],
+    [0x4b, packet(0x5b, 4, 0, 0, 2, 5), /sum mismatch/],
+    [0x4b, packet(0x5b, 4, 1, 0xfe, 2, 6), /sum mismatch/], [0x4b, adjusted, /Unexpected data/],
+  ]) {
+    const t = radio({ [cmd]: reply }), commands = [], send = t.send.bind(t);
+    t.send = bytes => { send(bytes); commands.push(t.cmd); };
+    if (reply === adjusted) t.drainTail = () => t.cmd === 0x4b ? [6] : [];
+    let report;
+    await assert.rejects(flashPanelChecksum(t, { ...opts, ui: { diagnostics: d => { report = d; } } }), pattern);
+    assert.deepEqual(commands, panelCommands.slice(0, panelCommands.indexOf(cmd) + 1));
+    assert.equal(report.outcome, 'stopped');
+    assert.equal(report.eraseAttempted, commands.includes(0x40));
+  }
+});
+
+test('PANEL refuses surplus buffered input instead of using it as the next ACK', async () => {
+  const t = radio(), tr = new WebSerialTransport({});
+  t.assertNoInput = () => tr.assertNoInput();
+  const read = t.readExactly.bind(t);
+  t.readExactly = (...args) => {
+    if (t.cmd === 6) tr.buf = Uint8Array.of(6);
+    return read(...args);
+  };
+  await assert.rejects(flashPanelChecksum(t, await panelOptions()), /extra serial input/);
+  assert.equal(t.cmd, 6);
 });
 
 // Synthetic totals: original and subsequent #190 MAIN builds. Use

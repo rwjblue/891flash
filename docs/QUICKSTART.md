@@ -120,7 +120,7 @@ The first command stays offline. The second also needs a port and the
 correct programming mode. A CLI dry run without a file checks only the
 handshake. Supply the same digest again when writing.
 
-## PANEL is inquiry-only
+## PANEL is inquiry-only in the CLI and bundled app
 
 Do not start a multi-board installation requiring PANEL. Both writers block
 PANEL before connecting, including for stock images and even with readback
@@ -134,6 +134,14 @@ and entering programming mode to try one would already risk erase. The
 host's two stop bits don't pace replies from PANEL through MAIN. Don't
 retry in the same loader session, change target to MAIN, or use an older
 writer to bypass the stop.
+
+The [hosted study](https://github.com/rwjblue/ft-891-firmware-study/issues/215)
+uses a separate experimental browser entry point, `flashPanelChecksum`.
+It checks the exact product, unit and one 384 KiB User MAT on both dry and
+live runs, without requesting the erase map. A write requires the pinned
+PANEL digest, every ACK and the exact PC total below, not byte readback.
+A checksum can miss compensating errors. This path is not bench-qualified
+and is never a fallback. Use fresh physical entry for each attempt.
 
 ## Connecting a radio
 
@@ -180,7 +188,7 @@ recovery instructions for the affected board.
 
 **Experimental — one hosted MAIN write matched the expected total and all readback bytes.** See
 [study #190](https://github.com/rwjblue/ft-891-firmware-study/issues/190).
-On both dry runs and writes, the MCU handshake requires product
+In the CLI and bundled app the MCU handshake requires product
 `4C03R5F61653R`, a 128-byte programming unit, one User MAT area from 0
 through 0x05FFFF, and the documented 14 erase blocks. Dry runs stop before
 selection. These checks identify compatible silicon, **not** a particular

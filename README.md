@@ -1,8 +1,8 @@
 # 891flash
 
-**PANEL writes are blocked.** Offline preparation and fresh, inquiry-only dry
-runs remain available. Long replies through MAIN are unverified. Don't start
-a multi-board install that depends on PANEL. See [Quickstart](docs/QUICKSTART.md).
+**The CLI and bundled web app block PANEL writes.** Long replies through
+MAIN are unverified. The separate hosted study has an experimental checksum
+path, not a full readback. See [Quickstart](docs/QUICKSTART.md).
 
 An open-source toolkit for flashing **Yaesu FT-891** firmware and applying
 community firmware patches — from your browser or the command line, on Windows,

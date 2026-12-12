@@ -174,6 +174,11 @@ async function checkUserMat(t, ui, report) {
   const area = 'User MAT 0x' + first.toString(16) + '..0x' + last.toString(16) + ' inclusive';
   report.userMat = { first, last };
   ui.log('  ' + area, 'dim');
+  if (!report.eraseMapRequested) {
+    if (first !== 0 || last !== FIRMWARE_SIZE - 1)
+      throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
+    return;
+  }
   if (first !== 0 || (last !== FIRMWARE_SIZE - 1 && last !== 0x7ffff))
     throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
   report.phase = 'erase-map';
@@ -416,6 +421,14 @@ async function verifyProgrammed(t, firmware, ui, report) {
   const sums = 'User MAT ' + hex32(reported) + ', raw image ' + hex32(raw) +
     ', expected ' + hex32(report.expectedSum) + ' (' + report.sumRule + ')';
   ui.log('  ' + sums, 'dim');
+  if (report.verification === 'checksum') {
+    if ((await t.drainTail(1, 20)).length) throw new Error('Unexpected data after PANEL checksum');
+    report.phase = 'verification';
+    if (reported !== report.expectedSum)
+      throw new Error('User MAT sum mismatch: ' + sums + '. Verification unresolved; stop. Do not retry or advance boards.');
+    ui.log('PANEL programmed · checksum matched (no byte readback).', 'ok');
+    return;
+  }
   report.phase = 'readback';
   const start = performance.now();
   try {
@@ -438,15 +451,50 @@ async function verifyProgrammed(t, firmware, ui, report) {
  * @param {{target:'main'|'panel', firmware?:Uint8Array, dryRun?:boolean, expected?:string, readback?:boolean, ui?:object}} opts
  */
 export async function flashFirmware(t, opts) {
+  return flashMcu(t, opts, false);
+}
+
+// Separate hosted-browser contract, never inferred from readback:false. The
+// ordinary PANEL entry point remains a map diagnostic with writes blocked.
+export async function flashPanelChecksum(t, opts) {
+  const { target, dryRun, readback, expected = '', firmware, ui } = opts;
+  if (target !== 'panel' || typeof dryRun !== 'boolean' || readback !== false)
+    throw new Error('Expected explicit PANEL checksum options without readback');
+  if ((!dryRun || firmware) && (typeof expected !== 'string' || !/^panel:[0-9a-f]{64}$/i.test(expected)))
+    throw new Error('PANEL requires a pinned target and SHA-256');
+  return flashMcu(singleReplies(t), { target, dryRun, readback, expected, firmware, ui }, true);
+}
+
+// Short exchanges have exactly one reply per command. Don't consume a
+// surplus ACK as the answer to a later command, or discard it on reopen.
+function singleReplies(t) {
+  return {
+    open: baud => t.open(baud),
+    clearInput() { t.assertNoInput(); },
+    reopen(baud) { t.assertNoInput(); return t.reopen(baud); },
+    send(bytes) { t.assertNoInput(); return t.send(bytes); },
+    drainTail: (...args) => t.drainTail(...args),
+    async readExactly(n, timeout) {
+      const r = await t.readExactly(n, timeout);
+      if (r && r.length !== n) throw new Error('Unexpected reply length');
+      t.assertNoInput();
+      return r;
+    },
+  };
+}
+
+async function flashMcu(t, opts, shortPanel) {
   const { target, dryRun = false, readback = false } = opts;
   if (target !== 'main' && target !== 'panel') throw new Error('Expected MAIN or PANEL');
   // No raw replies, exception text, firmware or port identity in diagnostics.
   if (typeof dryRun !== 'boolean' || typeof readback !== 'boolean') throw new Error('Invalid verification options');
   const report = { schema: 1, target, dryRun, readback, phase: 'preflight', outcome: 'stopped',
+    eraseMapRequested: !shortPanel,
+    verification: dryRun ? 'inquiries-only' : shortPanel ? 'checksum' : 'checksum+readback',
     eraseAttempted: false, eraseAck: false, status: [], blockAcks: 0, endAck: false, matchedBytes: 0 };
   const started = performance.now();
   try {
-    await runFirmware(t, opts, report);
+    await runFirmware(t, opts, report, shortPanel);
     report.outcome = dryRun ? 'inquiries-complete' : 'complete';
   } finally {
     report.elapsedMs = Math.round(performance.now() - started);
@@ -454,13 +502,13 @@ export async function flashFirmware(t, opts) {
   }
 }
 
-async function runFirmware(t, opts, report) {
+async function runFirmware(t, opts, report, shortPanel) {
   const { target, dryRun, readback } = report;
   const ui = makeUI(opts.ui);
   const firmware = await prepareImage(target, opts, report);
-  if (!dryRun && !readback)
+  if (!dryRun && !shortPanel && !readback)
     throw new Error(target.toUpperCase() + ' requires same-session readback; stopped before connecting');
-  if (!dryRun && target === 'panel')
+  if (!dryRun && target === 'panel' && !shortPanel)
     throw new Error('PANEL writes blocked before connecting: long replies through MAIN are unverified. Use offline preflight or a fresh dry run only.');
   if (firmware) {
     report.imageBytes = firmware.length;
@@ -473,6 +521,8 @@ async function runFirmware(t, opts, report) {
   }
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
+  if (shortPanel)
+    ui.log('PANEL short inquiries: no erase map or byte readback.', 'dim');
   report.phase = 'sync';
   await t.open(19200);
   await step0Sync(t, target, ui);
@@ -483,6 +533,8 @@ async function runFirmware(t, opts, report) {
   await step2Readiness(t, ui, report);
   report.phase = 'user-mat';
   await checkUserMat(t, ui, report);
+  if (shortPanel && (await t.drainTail(1, 20)).length)
+    throw new Error('Unexpected data after PANEL inquiries');
 
   if (dryRun) {
     ui.log('DRY RUN OK — handshake complete. No erase, write or readback sent.', 'ok');
@@ -514,6 +566,7 @@ async function runFirmware(t, opts, report) {
   const transferStart = performance.now();
   try { await transfer(t, firmware, ui, report); }
   finally { report.transferMs = Math.round(performance.now() - transferStart); }
+  if (shortPanel) ui.progress(1, 'Checking PANEL checksum…');
   await verifyProgrammed(t, firmware, ui, report);
 
   ui.log('Firmware written successfully.', 'ok');
