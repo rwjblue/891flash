@@ -140,14 +140,19 @@ commands. The CLI does **not** default to a dry run.
 
 ```sh
 ./ft891flash --list
-./ft891flash --main --dry-run /dev/ttyUSB0
+./ft891flash --main --dry-run --report main-inquiries.json /dev/ttyUSB0
 ```
+
+For an inquiry-only binary, build `go build ./cmd/ft891inspect` and use
+`./ft891inspect PORT` in a fresh MAIN or PANEL boot session. It accepts no
+firmware, can't select a device or clock, and has no memory-read, erase or
+programming path. Stop on an unexpected result. Do not try alternate commands.
 
 **Before a real write**, confirm the dry run succeeded, recheck the board,
 file and port, and repeat the correct entry procedure.
 Unchecking **Dry run** and clicking **Connect & Flash** authorizes a real
 write. The CLI equivalent for the example is
-`./ft891flash --main /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
+`./ft891flash --main --readback /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
 For other boards use `--panel PORT panel.bin` or `--dsp PORT firmware.dat`
 with the matching files. Never interrupt power or USB during a write.
 
@@ -159,20 +164,30 @@ erasing. Neither writer retries or sends the image without an acknowledgement.
 Don't start another operation. Once the radio is idle, follow Yaesu's
 recovery instructions for the affected board.
 
-**MAIN/PANEL verification is under investigation.** See
+**Experimental — simulated transports only.** See
 [study #190](https://github.com/rwjblue/ft-891-firmware-study/issues/190).
-A dry run logs the full boot product and inclusive User MAT bounds, then
-stops before selection or erase. A live run also stops there unless the
-device reports 4C03R5F61653R and one area from 0 through 0x05FFFF.
-These are compatibility checks, not proof of board identity or sum coverage.
+On both dry runs and writes, the MCU handshake requires product
+`4C03R5F61653R`, a 128-byte programming unit, one User MAT area from 0
+through 0x05FFFF, and the documented 14 erase blocks. Dry runs stop before
+selection. These checks identify compatible silicon, **not** a particular
+radio, the MAIN vs PANEL board, or checksum coverage. Check the actual
+radio and Enhanced interface and disconnect unrelated radios first.
 
-After all programming ACKs, a malformed or missing sum reply stops verification.
-With readback selected, a well-framed sum allows 384 one-KiB reads in the
-same session even if it differs from the raw image sum. This can take several
-minutes. A failed read or a discrepant total is a stop, not a retry or a
-prompt to move to the next board. Even an exact match proves only the image
-bytes. No assumed padding is accepted. These paths have been tested with
-simulated transports only. DSP has no User MAT readback.
+MAIN requires `--readback` (automatic in the browser) and exactly the
+December 2022 YFSW023 PC total: sum the 393,216 unsigned image bytes,
+then add 0x01FE0000. No extra bytes are sent or read. PANEL still compares
+the raw sum and has optional readback; it needs independent qualification.
+Missing ACKs and invalid completion packets stop verification. A valid but
+unexpected total still allows the requested 384 one-KiB comparisons in the
+same session. A different total, a failed read or any differing byte is a
+stop, not a retry or permission to advance boards. DSP uses neither check.
+
+For a separate local report use `--report NEWFILE.json` before PORT or
+**Download last MCU diagnostics** after an attempt. The JSON retains
+validated geometry, candidate digest, timing, ACKs, totals, comparison
+progress and stop phase as available. It excludes paths, port identity,
+firmware, raw replies and exception text. Review before sharing. If an erase
+was attempted, a missing ACK cannot establish that nothing was erased.
 
 Readback cannot back up existing firmware. Programming erases flash first.
 

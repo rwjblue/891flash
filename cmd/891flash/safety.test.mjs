@@ -1,5 +1,6 @@
 // Run with Node 22.7+ (ES module syntax detection), no browser or radio.
 import test from 'node:test';
+import { blockMap } from './boot-fixture.mjs';
 import assert from 'node:assert/strict';
 import { flashDsp, flashFirmware, FIRMWARE_SIZE, prepareImage } from './web/src/flash.js';
 import { decodeSFL } from './web/src/sfl.js';
@@ -23,16 +24,22 @@ function radio(overrides = {}) {
     0: [0], 0x55: [0xe6],
     0x20: packet(0x30, 15, 1, 13, ...Buffer.from('4C03R5F61653R')),
     0x25: packet(0x35, 9, 1, 0, 0, 0, 0, 0, 5, 255, 255),
+    0x26: blockMap(),
     0x27: packet(0x37, 2, 0, 128), 0x4f: packet(0x5f, 2, 0, 0),
-    0x4b: packet(0x5b, 4, 0, 0, 1, 0xce), // 7 + 200 + 255
+    0x4b: packet(0x5b, 4, 0, 0, 2, 5), // PANEL: 16 + 246 + 255
     ...overrides,
   };
   return {
     open() {}, reopen() {}, clearInput() {}, drainTail() { return []; },
     send(bytes) { this.cmd = bytes[0] === 0x50 && bytes.length === 6 ? 'end' : bytes[0]; },
-    readExactly(n) {
+    readExactly(n, timeout) {
       const data = this.cmd in replies ? replies[this.cmd] : [6];
       if (!data) return null;
+      if (this.cmd === 0x26) {
+        assert.ok(timeout > 0 && timeout <= 500 && n <= 194);
+        replies[0x26] = data.slice(n);
+        return data.slice(0, n);
+      }
       assert.equal(data.length, n);
       return Uint8Array.from(data);
     },
@@ -40,7 +47,8 @@ function radio(overrides = {}) {
 }
 
 test('programming requires a final ACK and matching User MAT sum', async () => {
-  const run = (r) => flashFirmware(radio(r), { target: 'main', firmware: image() });
+  const run = (r) => flashFirmware(radio(r), { target: 'panel', firmware: image(0x10f6) });
+  await assert.rejects(flashFirmware({}, { target: 'main', firmware: image() }), /requires same-session readback/);
   await run({});
   for (const end of [null, [0x15]]) await assert.rejects(run({ end }), /end-of-transfer/);
   for (const reply of [null, packet(0x5b, 4, 0, 0, 1, 0xcf), packet(0x5a, 4, 0, 0, 1, 0xce),
@@ -55,7 +63,7 @@ test('inquiry logs product and inclusive bounds; unknown geometry stops before s
   const bad = valid.slice(); bad[11]++;
   for (const [overrides, error] of [
     [{}, null],
-    [{ 0x20: packet(0x30, 15, 1, 13, ...Buffer.from('4C03R5F61654R')) }, /R5F61654R/],
+    [{ 0x20: packet(0x30, 15, 1, 13, ...Buffer.from('4C03R5F61654R')) }, /Unexpected device/],
     [{ 0x25: packet(0x35, 9, 1, 0, 0, 0, 0, 0, 7, 255, 255) }, /0x7ffff/],
     [{ 0x25: packet(0x35, 9, 1, 0, 0, 0, 1, 0, 5, 255, 255) }, /geometry/],
     [{ 0x25: packet(0x35, 9, 1, 0, 0, 0, 0, 0, 6, 0, 0) }, /geometry/],
@@ -67,14 +75,46 @@ test('inquiry logs product and inclusive bounds; unknown geometry stops before s
     const commands = [], logs = [], t = radio(overrides);
     const send = t.send.bind(t);
     t.send = bytes => { commands.push(bytes[0]); send(bytes); };
-    const run = flashFirmware(t, { target: 'main', firmware: image(), dryRun: !error,
+    const run = flashFirmware(t, { target: 'main', firmware: image(), dryRun: !error, readback: Boolean(error),
       ui: { log: msg => logs.push(msg) } });
     if (error) await assert.rejects(run, error);
     else {
       await run;
       assert.match(logs.join(' '), /4C03R5F61653R.*0x0..0x5ffff inclusive/);
     }
-    assert.deepEqual(commands, [0, 0x55, 0x20, 0x27, 0x25]);
+    const expected = [0, 0x55, 0x20];
+    if (!overrides[0x20]) expected.push(0x27, 0x25);
+    if (!error || overrides[0x25]?.[8] === 7) expected.push(0x26);
+    assert.deepEqual(commands, expected);
+  }
+});
+
+test('collect bounded maps and stop on invalid framing or geometry, even on a live attempt', async () => {
+  const bad = blockMap(); bad[12]++;
+  const gap = blockMap(); gap[7]++; gap[gap.length - 1]--;
+  const count = blockMap(); count[3]--; count[count.length - 1]++;
+  for (const map of [bad, gap, count, blockMap(2, 16), blockMap().slice(0,-1), null,
+    [0x80,0x26], [0x36,255], [0x36,0,0,0], [0x36,112]]) {
+    const t = radio({ 0x26: map });
+    let info;
+    await assert.rejects(flashFirmware(t, { target: 'main', firmware: image(), readback: true,
+      ui: { diagnostics: d => { info = d; } } }), /erase|geometry/i);
+    assert.equal(info.phase, 'erase-map');
+    assert.equal(info.outcome, 'stopped');
+    assert.deepEqual(info.userMat, { first: 0, last: 0x5ffff });
+    assert.equal(t.cmd, 0x26);
+  }
+  for (const width of [1, 2, 3]) {
+    let report;
+    await flashFirmware(radio({ 0x26: blockMap(width) }), { target: 'main', dryRun: true,
+      ui: { diagnostics: d => { report = d; throw new Error('render failure'); } } });
+    assert.equal(report.device, '4C03R5F61653R');
+    assert.equal(report.unitBytes, 128);
+    assert.equal(report.blockLengthBytes, width);
+    assert.equal(report.eraseBlocks.length, 14);
+    assert.equal(report.outcome, 'inquiries-complete');
+    assert.equal(report.eraseAttempted, false);
+    assert.equal(report.eraseAck, false);
   }
 });
 
@@ -82,7 +122,7 @@ test('reject invalid device count, length, ASCII and code before any more comman
   for (const [count, length, product] of [[2, 13, '4C03R5F61653R'], [1, 4, '4C03R5F61653R'],
     [1, 13, '4C03R5F61653\0'], [1, 13, '4C04R5F61653R']]) {
     const t = radio({ 0x20: packet(0x30, 15, count, length, ...Buffer.from(product)) });
-    await assert.rejects(flashFirmware(t, { target: 'main', firmware: image() }), /device/);
+    await assert.rejects(flashFirmware(t, { target: 'main', firmware: image(), readback: true }), /device/);
     assert.equal(t.cmd, 0x20);
   }
 });
@@ -141,9 +181,9 @@ test('readback is bounded, checks each reply and compares even the last byte', a
   const reported = packet(0x5b, 4, 5, 0xf4, 9, 0x50);
   const bad = reported.slice(); bad[6]++;
   for (const [fault, failure, requested, sum = raw] of [
-    ['valid', null, FIRMWARE_SIZE], ['disabled', null, 0],
-    ['exact', /Readback matched all 384 KiB.*0x05f40950.*0x03f60950.*unresolved/, FIRMWARE_SIZE, reported],
-    ['disabled', /No readback requested.*sum mismatch/, 0, reported],
+    ['valid', null, FIRMWARE_SIZE, reported],
+    ['raw', /Readback matched all 384 KiB.*sum mismatch/, FIRMWARE_SIZE, raw],
+    ['off by one', /sum mismatch/, FIRMWARE_SIZE, packet(0x5b, 4, 5, 0xf4, 9, 0x51)],
     ['sum', /sum mismatch/, FIRMWARE_SIZE, packet(0x5b, 4, 0, 0, 0, 0)],
     ['malformed', /checksum/, 0, bad], ['missing', /timeout/, 0, null],
     ['wrong byte', /0x05f40950.*0x03f60950.*flash data mismatch/, 1024, reported],
@@ -183,7 +223,7 @@ test('readback is bounded, checks each reply and compares even the last byte', a
       readExactly(n, timeout) {
         if (base.cmd === 'end') finished = true;
         if (base.cmd === 0x4b) sumChecked = true;
-        if (base.cmd !== 0x52) return base.readExactly(n);
+        if (base.cmd !== 0x52) return base.readExactly(n, timeout);
         assert.ok(timeout > 0 && timeout <= 3000 && n <= 1025);
         if (fault === 'timeout') return null;
         const chunk = reply.subarray(0, n);
@@ -192,15 +232,28 @@ test('readback is bounded, checks each reply and compares even the last byte', a
       },
     };
     const logs = [];
-    const run = flashFirmware(fake, { target: 'main', firmware, expected, readback: fault !== 'disabled',
-      ui: { log: msg => logs.push(msg) } });
+    let report;
+    const run = flashFirmware(fake, { target: 'main', firmware, expected, readback: true,
+      ui: { log: msg => logs.push(msg), diagnostics: d => { report = d; } } });
     if (failure) {
       await assert.rejects(run, failure);
       assert.doesNotMatch(logs.join(' '), /successfully|readback matched|Power OFF/i);
     } else {
       await run;
-      assert.match(logs.join(' '), fault === 'valid' ? /Readback matched all 384 KiB/ : /checksum only/);
+      assert.match(logs.join(' '), /Readback matched all 384 KiB/);
+      assert.equal(report.expectedSum, 0x05f40950);
+      assert.equal(report.sumDelta, 0x01fe0000);
+      assert.equal(report.imageSha256, expected.slice(5));
+      assert.equal(report.vector, 0x7c8);
+      assert.equal(report.rawSum, 0x03f60950);
+      assert.equal(report.reportedSum, report.expectedSum);
+      assert.equal(report.matchedBytes, FIRMWARE_SIZE);
     }
+    assert.equal(report.outcome, failure ? 'stopped' : 'complete');
+    assert.equal(report.blockAcks, 3072);
+    assert.ok(report.eraseAttempted && report.endAck && report.eraseAck);
+    assert.equal(report.status.length, 3);
+    assert.ok(!('firmware' in report) && !('port' in report));
     assert.equal(next, requested, fault);
   }
 });

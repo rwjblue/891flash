@@ -5,7 +5,7 @@
 // signal issue; the browser has none. Pacing comes from ACK-gating, as before.
 //
 // UI hooks (all optional): ui.log(msg, level) with level 'ok'|'err'|'dim';
-// ui.progress(fraction 0..1, detail).
+// ui.progress(fraction 0..1, detail); ui.diagnostics(report) after MCU attempts.
 
 import { sleep, hex, hexSpace } from './util.js';
 import { sha256hex } from './patch.js';
@@ -80,7 +80,7 @@ function validateDSP(data) {
 
 // Snapshot the final composition before any asynchronous work. The bytes we
 // hash are the same private copy sent to the writer and compared on readback.
-export async function prepareImage(target, opts) {
+export async function prepareImage(target, opts, report) {
   const { firmware, expected = '', dryRun, readback } = opts;
   const ui = makeUI(opts.ui);
   if (readback && (dryRun || target === 'dsp'))
@@ -96,9 +96,14 @@ export async function prepareImage(target, opts) {
   const image = new Uint8Array(firmware);
   if (target === 'dsp') validateDSP(image);
   else validateImage(image, target);
-  const actual = target + ':' + await sha256hex(image);
+  const digest = await sha256hex(image);
+  const actual = target + ':' + digest;
   if (expected !== '' && expected.toLowerCase() !== actual)
     throw new Error('Target or SHA-256 mismatch: got ' + actual + '; expected BOARD:SHA256 for the final image');
+  if (report) {
+    report.imageSha256 = digest;
+    report.digestPinned = expected !== '';
+  }
   ui.log(expected ? 'Prepared image matches trusted SHA-256: ' + actual :
     'Prepared image ' + actual + ' (no trusted digest supplied)', expected ? 'ok' : 'dim');
   return image;
@@ -126,7 +131,10 @@ async function step0Sync(t, target, ui) {
   for (let i = 0; i < 20; i++) {
     await t.send([0x00]);
     const r = await t.readExactly(1, 20);
-    if (r) { t.clearInput(); got = true; break; }
+    if (r) {
+      if (r[0] !== 0) throw new Error('Unexpected sync response');
+      t.clearInput(); got = true; break;
+    }
   }
   if (!got)
     throw new Error(`no response at 19200 — radio not in a fresh programming state. ` +
@@ -148,14 +156,14 @@ async function step1ModelId(t, ui) {
   if (r.length !== 18 || r[2] !== 1 || r[3] !== 13 || r.slice(4, 17).some(b => b < 32 || b > 126))
     throw new Error('invalid device count, length or product');
   const device = String.fromCharCode(...r.slice(4, 17));
-  ui.log('  device: ' + device, 'dim');
-  if (!device.startsWith('4C03')) throw new Error('Unexpected device code: ' + device);
+  if (device !== SUPPORTED_DEVICE) throw new Error('Unexpected device; expected ' + SUPPORTED_DEVICE);
+  ui.log('  device: ' + device + ' (MCU, not a radio or board ID)', 'dim');
   return device;
 }
 
 // REJ09B0413-0200 pp. 1081–82. Inquiry only, before any selections or erase.
 // Support exactly one contiguous area. Never size a read from a device reply.
-async function checkUserMat(t, device, ui) {
+async function checkUserMat(t, ui, report) {
   await sleep(10); await t.send([0x25]); await sleep(2);
   const r = await t.readExactly(12, 500);
   if (!r || r.length !== 12) throw new Error('User MAT inquiry: timeout or truncated reply');
@@ -164,18 +172,61 @@ async function checkUserMat(t, device, ui) {
   const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
   const first = view.getUint32(3), last = view.getUint32(7);
   const area = 'User MAT 0x' + first.toString(16) + '..0x' + last.toString(16) + ' inclusive';
+  report.userMat = { first, last };
   ui.log('  ' + area, 'dim');
-  if (device !== SUPPORTED_DEVICE || first !== 0 || last !== FIRMWARE_SIZE - 1)
-    throw new Error('Unsupported device or geometry: ' + device + ', ' + area + '; stopped before erase');
+  if (first !== 0 || (last !== FIRMWARE_SIZE - 1 && last !== 0x7ffff))
+    throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
+  report.phase = 'erase-map';
+  await inspectBlocks(t, ui, report);
+  if (last !== FIRMWARE_SIZE - 1 || report.eraseBlocks.length !== 14)
+    throw new Error('Unsupported geometry: ' + area + '; stopped before erase');
+  let next = 0;
+  for (const [i, block] of report.eraseBlocks.entries()) {
+    const length = i < 8 ? 4096 : i === 8 ? 32768 : 65536; // Fig. 24.4(1)
+    if (block.first !== next || block.last !== next + length - 1)
+      throw new Error('Unexpected erase block ' + i + '; stopped before erase');
+    next += length;
+  }
 }
 
-async function step2Readiness(t, ui) {
+// REJ09B0413-0200 pp. 1073–74, 1082 disagree on length width. All
+// 165x maps fit in 1 + 24*8 bytes. Observe leading zeros, never re-probe.
+async function inspectBlocks(t, ui, report) {
+  await sleep(10); await t.send([0x26]);
+  const deadline = performance.now() + 500;
+  const read = async n => {
+    const remaining = deadline - performance.now();
+    const bytes = remaining > 0 && await t.readExactly(n, remaining);
+    if (!bytes || bytes.length !== n) throw new Error('Erase map timeout or truncated reply');
+    return bytes;
+  };
+  let [marker, size] = await read(2);
+  if (marker !== 0x36) throw new Error('Unexpected erase map marker 0x' + hex(marker));
+  let width = 1;
+  while (size === 0 && width < 3) {
+    width++;
+    [size] = await read(1);
+  }
+  if (size < 9 || size > 193 || (size - 1) % 8) throw new Error('Invalid erase map length');
+  const body = await read(size + 1);
+  if (size !== 1 + body[0] * 8 || checksum([marker, size, ...body]))
+    throw new Error('Invalid erase block count or checksum');
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  report.blockLengthBytes = width;
+  report.eraseBlocks = Array.from({ length: body[0] }, (_, i) => ({
+    first: view.getUint32(1 + 8 * i), last: view.getUint32(5 + 8 * i),
+  }));
+  ui.log('  Erase map: ' + body[0] + ' blocks (' + width + '-byte length)', 'dim');
+}
+
+async function step2Readiness(t, ui, report) {
   await sleep(10); await t.send([0x27]); await sleep(2);
   const r = await t.readExactly(5, 500);
-  if (!r) throw new Error('readiness query: timeout');
+  if (!r || r.length !== 5) throw new Error('readiness query: timeout or truncated reply');
   checkReply(r, 0x37, 'readiness');
-  if (r[2] !== 0x00 || r[3] !== 0x80) throw new Error('readiness check failed: ' + hexSpace(r));
-  ui.log('  ready', 'ok');
+  report.unitBytes = r[2] * 256 + r[3];
+  ui.log('  Programming unit: ' + report.unitBytes + ' bytes', 'dim');
+  if (report.unitBytes !== BLOCK_SIZE) throw new Error('Unsupported programming unit');
 }
 
 async function sendPacketAck(t, packet, ctx, ui) {
@@ -197,12 +248,13 @@ async function step6BaudSwitch(t, target, ui) {
 // REJ09B0413-0200, Table 29.14: 9 s maximum for 384 KiB at 25 C, plus relay margin.
 const ERASE_TIMEOUT_MS = 15000;
 
-async function step7Erase(t, ui) {
+async function step7Erase(t, ui, report) {
   ui.log('Step 7: erase flash (waiting up to 15 s for ACK; keep power on) ...', 'dim');
   const uncertain = (reason, cause) => new Error('Erase completion unknown (' + reason + '). ' +
     "Keep power on; do not retry while erase may be active. Once idle, follow Yaesu's recovery procedure for this board.", { cause });
   let r;
   try {
+    report.eraseAttempted = true; // a failing send can still reach the radio
     await t.send([0x40]); await sleep(2);
     r = await t.readExactly(1, ERASE_TIMEOUT_MS);
   } catch (err) {
@@ -213,14 +265,16 @@ async function step7Erase(t, ui) {
     throw new Error("Radio reported an erase error (0xC0); once idle, follow Yaesu's recovery procedure for this board.");
   if (r[0] === 0x15 || r[0] === 0x80) throw new Error('Erase command rejected (0x' + hex(r[0]) + ')');
   if (r[0] !== 0x06) throw uncertain('unexpected reply 0x' + hex(r[0]));
+  report.eraseAck = true;
   ui.log('  erase OK', 'ok');
 }
 
-async function pollStatus(t, label, ui) {
+async function pollStatus(t, label, ui, report) {
   await sleep(10); await t.send([0x4f]); await sleep(2);
   const r = await t.readExactly(5, 500);
-  if (!r) throw new Error(`status poll ${label}: timeout`);
+  if (!r || r.length !== 5) throw new Error(`status poll ${label}: timeout or truncated reply`);
   checkReply(r, 0x5f, 'status poll ' + label);
+  report.status.push({ state: r[2], error: r[3] });
   if (r[3] !== 0x00) throw new Error(`status poll ${label}: error code 0x${hex(r[3])}`);
   ui.log(`  status ${label} OK (${hexSpace(r)})`, 'ok');
 }
@@ -237,7 +291,7 @@ async function redirectable(t, cmd, redirect, ctx, ui) {
   ui.log(`  ${ctx} ACK`, 'ok');
 }
 
-async function transfer(t, firmware, ui) {
+async function transfer(t, firmware, ui, report) {
   const total = Math.floor(firmware.length / BLOCK_SIZE);
   ui.log(`Step 12: data transfer — ${total} × ${BLOCK_SIZE} B blocks`, 'dim');
   for (let i = 0; i < total; i++) {
@@ -258,14 +312,17 @@ async function transfer(t, firmware, ui) {
       const hint = tail.length ? `; late bytes: ${hexSpace(tail)}` : '; nothing further';
       throw new Error(`block ${i + 1}/${total} (addr 0x${addr.toString(16).toUpperCase().padStart(5, '0')}): no ACK (${got})${hint}`);
     }
+    report.blockAcks++;
     if ((i + 1) % 32 === 0 || i === total - 1)
       ui.progress((i + 1) / total, `addr 0x${(addr + BLOCK_SIZE).toString(16).toUpperCase().padStart(5, '0')}`);
   }
 
   // End-of-transfer marker: address 0xFFFFFFFF, no data.
   const end = [XFER_CMD, 0xff, 0xff, 0xff, 0xff];
+  report.phase = 'end-marker';
   await t.send([...end, checksum(end)]);
   await expectAck(t, 'end-of-transfer', 10000);
+  report.endAck = true;
 }
 
 async function completion(t) {
@@ -278,7 +335,7 @@ async function completion(t) {
 
 // REJ09B0413-0200 p. 1095. Same-session verification only, never a
 // standalone read: entering the programming state would erase the image.
-async function verifyReadback(t, firmware, ui) {
+async function verifyReadback(t, firmware, ui, report) {
   const size = 1024;
   ui.log('Experimental User MAT readback; keep power on until complete.', 'dim');
   for (let addr = 0; addr < FIRMWARE_SIZE; addr += size) {
@@ -306,8 +363,13 @@ async function verifyReadback(t, firmware, ui) {
       const body = await read(size + 1);
       if ((checksum(marker) + checksum(count) + checksum(body)) & 0xff)
         throw new Error('bad read reply checksum');
-      for (let i = 0; i < size; i++)
-        if (body[i] !== firmware[addr + i]) throw new Error('flash data mismatch');
+      for (let i = 0; i < size; i++) {
+        if (body[i] !== firmware[addr + i]) {
+          report.matchedBytes = report.mismatchOffset = addr + i;
+          throw new Error('flash data mismatch at 0x' + (addr + i).toString(16));
+        }
+      }
+      report.matchedBytes = addr + size;
     } catch (err) {
       throw new Error('Readback failed at 0x' +
         addr.toString(16) + ': ' + err.message, { cause: err });
@@ -316,23 +378,31 @@ async function verifyReadback(t, firmware, ui) {
   }
 }
 
-async function verifyProgrammed(t, firmware, readback, ui) {
+async function verifyProgrammed(t, firmware, readback, ui, report) {
   // A malformed completion is terminal. A well-framed total, even if different,
   // leaves the same session usable for the requested byte comparison (study issue 190).
+  report.phase = 'completion';
   const reported = await completion(t);
-  const raw = byteSum(firmware);
+  report.reportedSum = reported;
+  const raw = report.rawSum;
+  report.sumDelta = reported - raw;
   const hex32 = n => '0x' + n.toString(16).padStart(8, '0');
-  const sums = 'User MAT ' + hex32(reported) + ', raw image ' + hex32(raw);
+  const sums = 'User MAT ' + hex32(reported) + ', raw image ' + hex32(raw) +
+    ', expected ' + hex32(report.expectedSum) + ' (' + report.sumRule + ')';
   ui.log('  ' + sums, 'dim');
   if (readback) {
     try {
-      await verifyReadback(t, firmware, ui);
+      report.phase = 'readback';
+      const start = performance.now();
+      try { await verifyReadback(t, firmware, ui, report); }
+      finally { report.readbackMs = Math.round(performance.now() - start); }
     } catch (err) {
       throw new Error(sums + '; ' + err.message, { cause: err });
     }
   }
+  report.phase = 'verification';
   const result = readback ? 'Readback matched all 384 KiB byte for byte.' : 'No readback requested.';
-  if (reported !== raw)
+  if (reported !== report.expectedSum)
     throw new Error(result + ' User MAT sum mismatch: ' + sums + '. Verification unresolved; stop. Do not retry or advance boards.');
   ui.log(readback ? result : 'User MAT checksum only; flash contents were not read back.', readback ? 'ok' : 'dim');
 }
@@ -345,37 +415,81 @@ async function verifyProgrammed(t, firmware, readback, ui) {
 export async function flashFirmware(t, opts) {
   const { target, dryRun = false, readback = false } = opts;
   if (target !== 'main' && target !== 'panel') throw new Error('Expected MAIN or PANEL');
+  // No raw replies, exception text, firmware or port identity in diagnostics.
+  if (typeof dryRun !== 'boolean' || typeof readback !== 'boolean') throw new Error('Invalid verification options');
+  const report = { schema: 1, target, dryRun, readback, phase: 'preflight', outcome: 'stopped',
+    eraseAttempted: false, eraseAck: false, status: [], blockAcks: 0, endAck: false, matchedBytes: 0 };
+  const started = performance.now();
+  try {
+    await runFirmware(t, opts, report);
+    report.outcome = dryRun ? 'inquiries-complete' : 'complete';
+  } finally {
+    report.elapsedMs = Math.round(performance.now() - started);
+    try { opts.ui?.diagnostics?.(report); } catch { /* never affect verification */ }
+  }
+}
+
+async function runFirmware(t, opts, report) {
+  const { target, dryRun, readback } = report;
   const ui = makeUI(opts.ui);
-  const firmware = await prepareImage(target, opts);
+  const firmware = await prepareImage(target, opts, report);
+  if (target === 'main' && !dryRun && !readback)
+    throw new Error('MAIN requires same-session readback; stopped before connecting');
+  if (firmware) {
+    report.imageBytes = firmware.length;
+    report.vector = new DataView(firmware.buffer).getUint32(0);
+    report.rawSum = byteSum(firmware);
+    // YFSW023.exe (December 2022), PC calculation at 0x48F303. Not a flash range.
+    report.expectedSum = target === 'main' ? (report.rawSum + 0x01fe0000) >>> 0 : report.rawSum;
+    report.sumRule = target === 'main' ? 'YFSW023 MAIN' : 'raw image';
+  }
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
+  report.phase = 'sync';
   await t.open(19200);
   await step0Sync(t, target, ui);
-  const device = await step1ModelId(t, ui);
-  await step2Readiness(t, ui);
-  await checkUserMat(t, device, ui);
+  report.baud = 19200;
+  report.phase = 'device';
+  report.device = await step1ModelId(t, ui);
+  report.phase = 'programming-unit';
+  await step2Readiness(t, ui, report);
+  report.phase = 'user-mat';
+  await checkUserMat(t, ui, report);
 
   if (dryRun) {
     ui.log('DRY RUN OK — handshake complete. No erase, write or readback sent.', 'ok');
     return;
   }
 
+  report.phase = 'selection';
   await sendPacketAck(t, PKT_ECHO_MODEL, 'Step 3: echo model', ui);
   await sendPacketAck(t, PKT_SEGMENT_SEL, 'Step 4: segment select', ui);
   await sendPacketAck(t, PKT_CONFIG[target], 'Step 5: config', ui);
+  report.phase = 'baud-switch';
   await step6BaudSwitch(t, target, ui);
-  await step7Erase(t, ui);
-  await pollStatus(t, '#1', ui);
-  await pollStatus(t, '#2', ui);
+  report.baud = PROGRAM_BAUD[target];
+  report.phase = 'erase';
+  const eraseStart = performance.now();
+  try { await step7Erase(t, ui, report); }
+  finally { report.eraseWaitMs = Math.round(performance.now() - eraseStart); }
+  report.phase = 'status';
+  await pollStatus(t, '#1', ui, report);
+  await pollStatus(t, '#2', ui, report);
+  report.phase = 'prepare-transfer';
   await redirectable(t, 0x4c, 0xcc, 'Step 9: sector write', ui);
   await redirectable(t, 0x4d, 0xcd, 'Step 10: page finalise', ui);
-  await pollStatus(t, '#3', ui);
+  report.phase = 'status';
+  await pollStatus(t, '#3', ui, report);
+  report.phase = 'prepare-transfer';
   await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
-  await transfer(t, firmware, ui);
-  await verifyProgrammed(t, firmware, readback, ui);
+  report.phase = 'transfer';
+  const transferStart = performance.now();
+  try { await transfer(t, firmware, ui, report); }
+  finally { report.transferMs = Math.round(performance.now() - transferStart); }
+  await verifyProgrammed(t, firmware, readback, ui, report);
 
   ui.log('Firmware written successfully.', 'ok');
-  ui.log('Power OFF' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
+  ui.log('Power OFF and remove DC' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
     ' disconnect USB, then power-cycle normally.', 'dim');
 }
 

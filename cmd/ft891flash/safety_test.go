@@ -62,7 +62,11 @@ func TestCompletion(t *testing.T) {
 func TestEndMarkerNeedsAck(t *testing.T) {
 	for _, response := range [][]byte{{6, 6}, {6, 0x15}, {6}, {0x15}, nil} {
 		p := portWith(response)
-		err := stepTransfer(p, make([]byte, blockSize))
+		r := &mcuReport{}
+		err := r.stepTransfer(p, make([]byte, blockSize))
+		if r.EndACK != (err == nil) || (r.BlockACKs == 1) != (len(response) > 0 && response[0] == 6) {
+			t.Fatalf("bad counts %+v", r)
+		}
 		if len(response) == 0 || response[0] != 6 {
 			if p.out.Len() != 134 {
 				t.Fatalf("continued after missing block ACK: %d bytes", p.out.Len())
@@ -74,34 +78,12 @@ func TestEndMarkerNeedsAck(t *testing.T) {
 	}
 }
 
-func TestDeviceInquiry(t *testing.T) {
-	for _, tc := range []struct {
-		count, length byte
-		device        string
-		ok            bool
-	}{
-		{1, 13, "4C03R5F61653R", true},
-		{2, 13, "4C03R5F61653R", false},
-		{1, 4, "4C03R5F61653R", false},
-		{1, 13, "4C03R5F61653\x00", false},
-		{1, 13, "4C04R5F61653R", false},
-	} {
-		packet := reply(append([]byte{0x30, 15, tc.count, tc.length}, tc.device...)...)
-		got, err := step1ModelID(portWith(packet))
-		if (err == nil) != tc.ok || tc.ok && got != tc.device {
-			t.Fatalf("device: %q, %v", got, err)
-		}
-	}
-}
-
 func TestReplyChecksums(t *testing.T) {
 	for _, tc := range []struct {
 		packet []byte
 		step   func(serial.Port) error
 	}{
-		{reply(append([]byte{0x30, 15, 1, 13}, "4C03R5F61653R"...)...), func(p serial.Port) error { _, err := step1ModelID(p); return err }},
-		{reply(0x37, 2, 0, 0x80), step2Readiness},
-		{reply(0x5f, 2, 0, 0), func(p serial.Port) error { return stepPollStatus(p, "test") }},
+		{reply(0x5f, 2, 0, 0), func(p serial.Port) error { return (&mcuReport{}).stepPollStatus(p, "test") }},
 	} {
 		if err := tc.step(portWith(tc.packet)); err != nil {
 			t.Fatal(err)

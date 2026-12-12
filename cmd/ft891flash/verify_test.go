@@ -127,7 +127,7 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 
 // Synthetic MAIN with the exact aggregate in ft-891-firmware-study#190.
 // Neither the incident image nor any bytes above it are needed.
-func TestDiscrepantCompletion(t *testing.T) {
+func TestMainCompletion(t *testing.T) {
 	image := make([]byte, firmwareSize)
 	binary.BigEndian.PutUint32(image, 0x7c8)
 	image[firmwareSize-1] = 255 // allow compensating changes in the last two bytes
@@ -144,8 +144,10 @@ func TestDiscrepantCompletion(t *testing.T) {
 		want  string
 		read  int
 	}{
-		{"exact", valid, "Readback matched all 384 KiB", firmwareSize},
-		{"disabled", valid, "No readback requested", 0},
+		{"exact", valid, "", firmwareSize},
+		{"raw only", reply(0x5b, 4, 3, 0xf6, 9, 0x50), "sum mismatch", firmwareSize},
+		{"off by one", reply(0x5b, 4, 5, 0xf4, 9, 0x51), "sum mismatch", firmwareSize},
+		{"disabled", valid, "requires --readback", 0},
 		{"wrong byte", valid, "flash data mismatch", 1024},
 		{"corruption", valid, "flash data mismatch", firmwareSize},
 		{"unsupported", valid, "unsupported", 1024},
@@ -156,14 +158,32 @@ func TestDiscrepantCompletion(t *testing.T) {
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
 			p := &readbackPort{testPort: portWith(nil), t: t, data: image, fault: tc.fault, sumReply: tc.sum}
-			err := verifyProgrammed(p, image, tc.fault != "disabled")
-			if err == nil || !strings.Contains(err.Error(), tc.want) || p.next != tc.read {
+			r := newReport("main", image, false, tc.fault != "disabled", false)
+			err := r.verifyProgrammed(p, image)
+			if tc.fault == "exact" && (r.MatchedBytes != firmwareSize || r.SumDelta == nil || *r.SumDelta != 0x01fe0000) {
+				t.Fatalf("lost readback: %+v", r)
+			}
+			if tc.fault == "corruption" && (r.MismatchOffset == nil || *r.MismatchOffset != firmwareSize-2) {
+				t.Fatalf("lost mismatch: %+v", r)
+			}
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) || p.next != tc.read {
 				t.Fatalf("got %v after %d bytes", err, p.next)
 			}
-			if bytes.Equal(tc.sum, valid) && !strings.Contains(err.Error(), "User MAT 0x05F40950, raw image 0x03F60950") {
+			if err != nil && p.sumChecked && bytes.Equal(tc.sum, valid) && !strings.Contains(err.Error(), "User MAT 0x05F40950, raw image 0x03F60950") {
 				t.Fatalf("lost sum evidence: %v", err)
 			}
 		})
+	}
+}
+
+func TestSumRulesDoNotOverlap(t *testing.T) {
+	image := bytes.Repeat([]byte{0xff}, firmwareSize)
+	for _, target := range []string{"main", "panel"} {
+		p := &readbackPort{testPort: portWith(nil), t: t, data: image, sumReply: reply(0x5b, 4, 7, 0xf8, 0, 0)}
+		err := newReport(target, image, false, true, false).verifyProgrammed(p, image)
+		if (err == nil) != (target == "main") || p.next != firmwareSize {
+			t.Fatalf("%s: %v", target, err)
+		}
 	}
 }
 
@@ -181,7 +201,7 @@ func TestReadback(t *testing.T) {
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
 			p := &readbackPort{testPort: portWith(nil), t: t, data: image, fault: tc.fault}
-			err := verifyProgrammed(p, image, tc.fault != "disabled")
+			err := newReport("panel", image, false, tc.fault != "disabled", false).verifyProgrammed(p, image)
 			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
