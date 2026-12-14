@@ -25,3 +25,6 @@ from_hex	to_hex	size_bytes	patch	notes
 0x41E00	0x4247C	1660	FT-891 Operating Profiles / Mode Presets ([F]+[QMB])	reserved (external): 4-slot operating profiles cave (requires key-bus, RAM 0xFF9018-0xFF901E, FRAM 0x5810-0x5B5F) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/profiles
 0x42500	0x427FC	764	FT-891 One-Button 5 W CW Quick Tune Carrier	reserved (external): [F]+[A/B] 5 W CW quick-tune carrier cave (requires key-bus, RAM 0xFF9030-0xFF9035) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/quick-tune
 0x42900	0x42EB8	1464	FT-891 Smart ATAS-120A Tuning (Configurable SWR Target & 40m Soft-Landing)	reserved (external): ATAS-120A configurable SWR target & 40m soft-landing cave (requires key-bus, RAM 0xFF9036-0xFF903F, FRAM 0x5B60-0x5B61) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/atas-tune
+0x48200	0x48220	32	FT-891 MAIN Lifecycle Bus	reserved (external): eight shared callback pointers — https://github.com/rwjblue/ft-891-patches/issues/107
+0x48220	0x482BE	158	FT-891 MAIN Lifecycle Bus	reserved (external): normal-loop dispatcher (hook @0x015BA) — https://github.com/rwjblue/ft-891-patches/issues/107
+0x48400	0x48542	322	FT-891 MAIN Shared Scratch Bus	reserved (external): workspace API and lifecycle callback (requires lifecycle-bus) — https://github.com/rwjblue/ft-891-patches/issues/108
