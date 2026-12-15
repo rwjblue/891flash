@@ -505,8 +505,7 @@ export async function inspectPanelMap(t, { ui = {} } = {}) {
   }
 }
 
-async function inquire(t, target, ui, report) {
-  await step0Sync(t, target, ui);
+async function inquireState2(t, ui, report) {
   report.baud = 19200;
   report.phase = 'device';
   report.device = await step1ModelId(t, ui);
@@ -514,6 +513,246 @@ async function inquire(t, target, ui, report) {
   await step2Readiness(t, ui, report);
   report.phase = 'user-mat';
   await checkUserMat(t, ui, report);
+}
+
+async function inquire(t, target, ui, report) {
+  await step0Sync(t, target, ui);
+  await inquireState2(t, ui, report);
+}
+
+function applyImageMetadata(firmware, report) {
+  if (!firmware) return;
+  report.imageBytes = firmware.length;
+  report.vector = new DataView(firmware.buffer).getUint32(0);
+  report.rawSum = byteSum(firmware);
+  // YFSW023.exe (December 2022): both MCU paths reach the PC addition
+  // at 0x48F303. This doesn't extend the transfer or readback range.
+  report.expectedSum = (report.rawSum + 0x01fe0000) >>> 0;
+  report.sumRule = 'YFSW023 MCU';
+}
+
+async function programMcu(t, target, firmware, ui, report, panelIntent) {
+  report.phase = 'selection';
+  await sendPacketAck(t, PKT_ECHO_MODEL, 'Step 3: echo model', ui);
+  await sendPacketAck(t, PKT_SEGMENT_SEL, 'Step 4: segment select', ui);
+  await sendPacketAck(t, PKT_CONFIG[target], 'Step 5: config', ui);
+  report.phase = 'baud-switch';
+  await step6BaudSwitch(t, target, ui, report.strictMap);
+  report.baud = PROGRAM_BAUD[target];
+  report.phase = 'erase';
+  const eraseStart = performance.now();
+  try { await step7Erase(t, ui, report); }
+  finally { report.eraseWaitMs = Math.round(performance.now() - eraseStart); }
+  report.phase = 'status';
+  await pollStatus(t, '#1', ui, report);
+  await pollStatus(t, '#2', ui, report);
+  report.phase = 'prepare-transfer';
+  await redirectable(t, 0x4c, 0xcc, 'Step 9: sector write', ui);
+  await redirectable(t, 0x4d, 0xcd, 'Step 10: page finalise', ui);
+  report.phase = 'status';
+  await pollStatus(t, '#3', ui, report);
+  report.phase = 'prepare-transfer';
+  await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
+  report.phase = 'transfer';
+  const transferStart = performance.now();
+  try { await transfer(t, firmware, ui, report); }
+  finally { report.transferMs = Math.round(performance.now() - transferStart); }
+  if (panelIntent) ui.progress(1, 'Checking PANEL checksum…');
+  await verifyProgrammed(t, firmware, ui, report);
+
+  ui.log('Firmware written successfully.', 'ok');
+  ui.log('Power OFF and remove DC' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
+    ' disconnect USB, then power-cycle normally.', 'dim');
+}
+
+// Open a bounded, one-shot MAIN boot session in Renesas State 2 (Inquiry/Selection).
+// Never selects, erases or writes during open. Callers may recheck inquiries or
+// explicitly continueWrite once on the same open transport without a second Step 0.
+export async function openMainSession(t, opts = {}) {
+  const { target = 'main', dryRun = true, readback = false, firmware, expected = '', ui: rawUi, wrapTransport } = opts;
+  if (target !== 'main') throw new Error('Held boot sessions are supported for MAIN only');
+  if (dryRun !== true || readback !== false)
+    throw new Error('Opening a MAIN session is read-only; pass dryRun: true without readback');
+  const ui = makeUI(rawUi);
+  const report = { schema: 1, target: 'main', dryRun: true, readback: false, phase: 'preflight',
+    outcome: 'stopped', eraseMapRequested: true, verification: 'inquiries-only',
+    eraseAttempted: false, eraseAck: false, status: [], blockAcks: 0, endAck: false,
+    matchedBytes: 0, resumedSession: false, sessionHeld: false };
+  const started = performance.now();
+  let opened = false;
+  try {
+    const image = await prepareImage('main', { firmware, expected, dryRun: true, readback: false, ui }, report);
+    applyImageMetadata(image, report);
+    const conn = wrapTransport ? wrapTransport(t) : t;
+    ui.log('FT-891 MAIN firmware writer  (DRY RUN: read-only handshake)');
+    report.phase = 'sync';
+    await conn.open(19200);
+    opened = true;
+    await inquire(conn, 'main', ui, report);
+    if ((await conn.drainTail(1, 20)).length) throw new Error('Unexpected trailing data after MAIN inquiries');
+    conn.assertNoInput();
+    report.outcome = 'inquiries-complete';
+    report.sessionHeld = true;
+    ui.log('DRY RUN OK — handshake complete. Connection held open for MAIN; no erase, write or readback sent.', 'ok');
+  } catch (err) {
+    if (opened) { try { await t.close?.(); } catch (_) {} }
+    throw err;
+  } finally {
+    report.elapsedMs = Math.round(performance.now() - started);
+    try { rawUi?.diagnostics?.(report); } catch { /* never affect verification */ }
+  }
+
+  let active = true;
+  let busy = false;
+  let closed = false;
+  let invalidReason = '';
+  const listeners = new Set();
+
+  function retire(reason) {
+    if (!active && invalidReason) return;
+    active = false;
+    if (!invalidReason) invalidReason = reason || 'closed';
+    t.watchIdle?.(null);
+    const pending = [...listeners];
+    listeners.clear();
+    for (const fn of pending) {
+      try { fn(invalidReason); } catch (_) {}
+    }
+  }
+
+  async function close(reason = 'closed') {
+    retire(reason);
+    if (!closed) {
+      closed = true;
+      try { await t.close?.(); } catch (_) {}
+    }
+  }
+
+  function isHealthy() {
+    if (!active || closed) return false;
+    if (t.isOpen && !t.isOpen()) return false;
+    if (t.buf && t.buf.length > 0) return false;
+    return true;
+  }
+
+  function armIdle() {
+    t.watchIdle?.((reason) => {
+      void close(reason || 'transport-invalidated');
+    });
+  }
+  armIdle();
+
+  function onInvalidate(fn) {
+    if (typeof fn !== 'function') return () => {};
+    if (!isHealthy()) {
+      const reason = invalidReason || 'transport-invalidated';
+      void close(reason);
+      try { fn(reason); } catch (_) {}
+      return () => {};
+    }
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  async function recheck(recheckOpts = {}) {
+    if (busy || !isHealthy()) {
+      const reason = invalidReason || (busy ? 'busy' : 'transport-invalidated');
+      await close(reason);
+      throw new Error(`MAIN boot session is no longer active (${reason}); start from a fresh MAIN entry.`);
+    }
+    const { target: rTarget = 'main', dryRun: rDry = true, readback: rReadback = false,
+      firmware: rFw, expected: rExp = '', ui: rRawUi, wrapTransport } = recheckOpts;
+    if (rTarget !== 'main') throw new Error('Held boot sessions are supported for MAIN only');
+    if (rDry !== true || rReadback !== false)
+      throw new Error('Rechecking a MAIN session is read-only; pass dryRun: true without readback');
+
+    busy = true;
+    t.watchIdle?.(null);
+    const rUi = makeUI(rRawUi);
+    const rReport = { schema: 1, target: 'main', dryRun: true, readback: false, phase: 'preflight',
+      outcome: 'stopped', eraseMapRequested: true, verification: 'inquiries-only',
+      eraseAttempted: false, eraseAck: false, status: [], blockAcks: 0, endAck: false,
+      matchedBytes: 0, resumedSession: true, sessionHeld: false };
+    const rStarted = performance.now();
+    try {
+      const image = await prepareImage('main', { firmware: rFw, expected: rExp, dryRun: true, readback: false, ui: rUi }, rReport);
+      applyImageMetadata(image, rReport);
+      if (t.isOpen && !t.isOpen()) throw new Error('MAIN boot session closed before recheck');
+      t.assertNoInput();
+      const conn = wrapTransport ? wrapTransport(t) : t;
+      rUi.log('FT-891 MAIN firmware writer  (DRY RUN: rechecking open session)');
+      await inquireState2(conn, rUi, rReport);
+      if ((await conn.drainTail(1, 20)).length) throw new Error('Unexpected trailing data after MAIN recheck');
+      conn.assertNoInput();
+      rReport.outcome = 'inquiries-complete';
+      rReport.sessionHeld = true;
+      rUi.log('DRY RUN OK — open session rechecked without Step 0. No erase, write or readback sent.', 'ok');
+      busy = false;
+      armIdle();
+      return Object.freeze({ ...rReport });
+    } catch (err) {
+      busy = false;
+      await close('recheck-failed');
+      throw err;
+    } finally {
+      rReport.elapsedMs = Math.round(performance.now() - rStarted);
+      try { rRawUi?.diagnostics?.(rReport); } catch { /* never affect verification */ }
+    }
+  }
+
+  async function continueWrite(writeOpts = {}) {
+    if (busy || !isHealthy()) {
+      const reason = invalidReason || (busy ? 'busy' : 'transport-invalidated');
+      await close(reason);
+      throw new Error(`MAIN boot session is no longer active (${reason}); start from a fresh MAIN entry.`);
+    }
+    // Consume immediately before any await so a session can never be reused.
+    active = false;
+    busy = true;
+    invalidReason = 'consumed';
+    t.watchIdle?.(null);
+    listeners.clear();
+
+    const { target: wTarget = 'main', dryRun: wDry = false, readback: wReadback = false,
+      firmware: wFw, expected: wExp = '', ui: wRawUi, wrapTransport } = writeOpts;
+    const wUi = makeUI(wRawUi);
+    const wReport = { schema: 1, target: 'main', dryRun: false, readback: wReadback === true,
+      phase: 'preflight', outcome: 'stopped', eraseMapRequested: true,
+      verification: 'checksum+readback', eraseAttempted: false, eraseAck: false,
+      status: [], blockAcks: 0, endAck: false, matchedBytes: 0, resumedSession: true };
+    const wStarted = performance.now();
+    try {
+      if (wTarget !== 'main') throw new Error('Held boot sessions are supported for MAIN only');
+      if (wDry !== false) throw new Error('continueWrite cannot run as a dry run');
+      if (wReadback !== true) throw new Error('MAIN requires same-session readback; stopped before continuing');
+      const image = await prepareImage('main', { firmware: wFw, expected: wExp, dryRun: false, readback: true, ui: wUi }, wReport);
+      applyImageMetadata(image, wReport);
+      if (t.isOpen && !t.isOpen()) throw new Error('MAIN boot session closed before continuing');
+      t.assertNoInput();
+      const conn = wrapTransport ? wrapTransport(t) : t;
+      wUi.log('FT-891 MAIN firmware writer  (continuing open session; skipping Step 0 sync)');
+      await inquireState2(conn, wUi, wReport);
+      if ((await conn.drainTail(1, 20)).length) throw new Error('Unexpected trailing data after MAIN re-inquiry');
+      conn.assertNoInput();
+      await programMcu(conn, 'main', image, wUi, wReport, undefined);
+      wReport.outcome = 'complete';
+    } finally {
+      busy = false;
+      await close('completed');
+      wReport.elapsedMs = Math.round(performance.now() - wStarted);
+      try { wRawUi?.diagnostics?.(wReport); } catch { /* never affect verification */ }
+    }
+  }
+
+  return Object.freeze({
+    target: 'main',
+    get active() { return !busy && isHealthy(); },
+    get invalidReason() { return invalidReason; },
+    onInvalidate,
+    recheck,
+    continueWrite,
+    close,
+  });
 }
 
 // Separate hosted-browser contract, never inferred from readback:false. The
@@ -614,15 +853,7 @@ async function runFirmware(t, opts, report, panelIntent) {
     throw new Error(target.toUpperCase() + ' requires same-session readback; stopped before connecting');
   if (!dryRun && target === 'panel' && !panelIntent)
     throw new Error('PANEL writes blocked before connecting: long replies through MAIN are unverified. Use offline preflight or a fresh dry run only.');
-  if (firmware) {
-    report.imageBytes = firmware.length;
-    report.vector = new DataView(firmware.buffer).getUint32(0);
-    report.rawSum = byteSum(firmware);
-    // YFSW023.exe (December 2022): both MCU paths reach the PC addition
-    // at 0x48F303. This doesn't extend the transfer or readback range.
-    report.expectedSum = (report.rawSum + 0x01fe0000) >>> 0;
-    report.sumRule = 'YFSW023 MCU';
-  }
+  applyImageMetadata(firmware, report);
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
   report.phase = 'sync';
@@ -652,37 +883,7 @@ async function runFirmware(t, opts, report, panelIntent) {
     return;
   }
 
-  report.phase = 'selection';
-  await sendPacketAck(t, PKT_ECHO_MODEL, 'Step 3: echo model', ui);
-  await sendPacketAck(t, PKT_SEGMENT_SEL, 'Step 4: segment select', ui);
-  await sendPacketAck(t, PKT_CONFIG[target], 'Step 5: config', ui);
-  report.phase = 'baud-switch';
-  await step6BaudSwitch(t, target, ui, report.strictMap);
-  report.baud = PROGRAM_BAUD[target];
-  report.phase = 'erase';
-  const eraseStart = performance.now();
-  try { await step7Erase(t, ui, report); }
-  finally { report.eraseWaitMs = Math.round(performance.now() - eraseStart); }
-  report.phase = 'status';
-  await pollStatus(t, '#1', ui, report);
-  await pollStatus(t, '#2', ui, report);
-  report.phase = 'prepare-transfer';
-  await redirectable(t, 0x4c, 0xcc, 'Step 9: sector write', ui);
-  await redirectable(t, 0x4d, 0xcd, 'Step 10: page finalise', ui);
-  report.phase = 'status';
-  await pollStatus(t, '#3', ui, report);
-  report.phase = 'prepare-transfer';
-  await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
-  report.phase = 'transfer';
-  const transferStart = performance.now();
-  try { await transfer(t, firmware, ui, report); }
-  finally { report.transferMs = Math.round(performance.now() - transferStart); }
-  if (panelIntent) ui.progress(1, 'Checking PANEL checksum…');
-  await verifyProgrammed(t, firmware, ui, report);
-
-  ui.log('Firmware written successfully.', 'ok');
-  ui.log('Power OFF and remove DC' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
-    ' disconnect USB, then power-cycle normally.', 'dim');
+  await programMcu(t, target, firmware, ui, report, panelIntent);
 }
 
 // ---- DSP path --------------------------------------------------------------

@@ -22,12 +22,14 @@ export class WebSerialTransport {
     this._disconnect = () => {
       this._lost = new Error('Serial port disconnected');
       this._waiter?.();
+      this._fireIdle('disconnect', this._lost);
     };
     this._reader = null;
     this._writer = null;
     this._pumping = false;
     this.buf = new Uint8Array(0);
     this._waiter = null;
+    this._idleWatcher = null;
   }
 
   async open(baud) {
@@ -57,14 +59,37 @@ export class WebSerialTransport {
           const m = new Uint8Array(this.buf.length + value.length);
           m.set(this.buf); m.set(value, this.buf.length); this.buf = m;
           if (this._waiter) this._waiter();
+          else if (this._idleWatcher) this._fireIdle('unexpected-input', new Error('Unexpected serial input while idle'));
         }
       }
     } catch (err) {
       if (this._pumping) {
         this._readError = err;
         if (this._waiter) this._waiter();
+        this._fireIdle('read-error', err);
       }
     }
+  }
+
+  /** Monitor an open, idle session for disconnect, stream close, or stray bytes. */
+  watchIdle(fn) {
+    this._idleWatcher = typeof fn === 'function' ? fn : null;
+    if (!this._idleWatcher) return;
+    if (this._lost) this._fireIdle('disconnect', this._lost);
+    else if (this._readError) this._fireIdle('read-error', this._readError);
+    else if (!this._pumping) this._fireIdle('closed', new Error('Serial transport closed'));
+    else if (this.buf.length) this._fireIdle('unexpected-input', new Error('Unexpected serial input while idle'));
+  }
+
+  _fireIdle(reason, err) {
+    const fn = this._idleWatcher;
+    if (!fn) return;
+    this._idleWatcher = null;
+    try { fn(reason, err); } catch (_) {}
+  }
+
+  isOpen() {
+    return Boolean(this._pumping && !this._lost && !this._readError);
   }
 
   async send(bytes) {
@@ -113,6 +138,7 @@ export class WebSerialTransport {
   }
 
   async _teardown() {
+    this._idleWatcher = null;
     this._pumping = false;
     try { if (this._writer) this._writer.releaseLock(); } catch (_) {}
     try { await this._reader.cancel(); } catch (_) {}
