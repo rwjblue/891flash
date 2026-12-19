@@ -47,6 +47,22 @@ and hash. Keep the originals and record the versions. Back up settings
 separately because reinstalling firmware won’t restore them. Check [open issues](https://github.com/fventuri/891flash/issues)
 for your version, including target checks, erase timeouts and readback.
 
+### Check installed versions before flashing DSP
+
+Late-production FT-891 radios can ship with factory DSP firmware newer than
+Yaesu's latest public December 2022 download (`AH065_V0205.dat`, `V02-05`) —
+for example, factory **DSP `V02-08`** alongside `MAIN V01-10` and `LCD V01-01`.
+**Never flash `DSP V02-05` onto a radio with factory DSP newer than `V02-05`:**
+the radio will boot to the operating screen with front-panel buttons, VFO dial,
+S-meter, and RX/TX locked (and re-flashing Yaesu's December 2022 package
+reproduces the same lockup because it also writes `V02-05`; recovery requires
+obtaining the matching newer DSP file from Yaesu Technical Support).
+
+Standard MAIN and PANEL mods never touch DSP. Check Menu `18-01` (MAIN),
+`18-02` (DSP), and `18-03` (LCD) on the radio — or run the normal-mode CAT
+version check in the browser UI or `ft891flash --check-versions PORT` — before
+entering programming mode.
+
 ## Option A — browser
 
 1. Run `891flash.exe` on Windows or `./891flash` on macOS/Linux. The launcher
@@ -64,9 +80,16 @@ for your version, including target checks, erase timeouts and readback.
    builds the image and checks the selected patches without a serial port.
    Review the applied list. If using Quick Dial, [check its order](#patch-order).
 5. To test communication, follow the [connection checklist](#connecting-a-radio).
-   Choose **Select port…**, confirm the target and leave **Dry run** checked
-   before clicking **Connect & Flash**. The browser checks the image again
-   and performs a handshake without erasing or writing.
+   Choose **Select port…**, and while the radio is still powered on in normal
+   mode, optionally click **Check installed versions (normal CAT)** to read
+   `MAIN`, `PANEL`, and `DSP` versions before entering programming mode. Any
+   board reporting a version newer than Yaesu's December 2022 package (such as
+   factory `DSP V02-08`) is hard-blocked from live writes. Live DSP writes also
+   require either that CAT check or explicitly confirming Menu
+   `18-02 [DSP VERSION]` is `V02-05` or older. Then enter programming mode,
+   confirm the target and leave **Dry run** checked before clicking
+   **Connect & Flash**. The browser checks the image again and performs a
+   handshake without erasing or writing.
 
 Launcher options: `-port 9000` changes the port, `-no-open` suppresses automatic
 browser launch, and `-patches DIR` specifies the local patch directory.
@@ -178,7 +201,8 @@ commands. The CLI does **not** default to a dry run.
 
 ```sh
 ./ft891flash --list
-./ft891flash --main --dry-run --report main-inquiries.json /dev/ttyUSB0
+./ft891flash --check-versions /dev/ttyUSB0                                      # normal mode (read-only CAT)
+./ft891flash --main --dry-run --report main-inquiries.json /dev/ttyUSB0         # programming mode handshake
 ```
 
 For an inquiry-only binary, build `go build ./cmd/ft891inspect` and use
@@ -191,7 +215,13 @@ file and port, and repeat the correct entry procedure.
 Unchecking **Dry run** and clicking **Connect & Flash** authorizes a real
 write. The CLI equivalent for the example is
 `./ft891flash --main --readback /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
-For DSP use `--dsp PORT firmware.dat` with the matching file. Never interrupt power or USB during a write.
+For a live DSP write, pass `--installed-version` with the value read from Menu
+`18-02` or `--check-versions` — for example
+`./ft891flash --dsp --installed-version 02-05 PORT firmware.dat`. Passing
+`--installed-version` on `--main` or `--panel` also blocks board downgrades.
+Only if Yaesu Technical Support supplied a newer recovery `.dat` for a factory
+`V02-08` (or other `> V02-05`) radio, also pass `--image-version VV-RR`. Never
+interrupt power or USB during a write.
 
 ### Erase and verification
 
@@ -235,6 +265,9 @@ was attempted, a missing ACK cannot establish that nothing was erased.
 
 Readback cannot back up existing firmware. Programming erases flash first.
 
+On a timeout or unexpected response after a write starts, assume the board
+state is unknown. Don't retry blindly or proceed to the next board. Preserve
+the log privately and consult the applicable recovery/service guidance.
 After a successful pass follow the board's shutdown procedure, then recheck
 entry and port for the next board. Return PGM to normal with power removed
 and verify normal startup and versions when finished.

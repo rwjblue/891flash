@@ -7,6 +7,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF8F20	0xFF8F2B	11	FT-891 IF-SHIFT/WIDTH preserve	snapshot buffer for active filter record 0xFF207B-0xFF2085
 0xFF8F40	0xFF8F44	4	FT-891 MAIN Badge Bus	reserved (external): last badge position per slot — https://github.com/rwjblue/ft-891-patches/tree/main/patches/badge-bus
 0xFF8F44	0xFF8F4E	10	FT-891 SWR Hold	reserved (external): peak SWR history, identity and timer — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-hold
+0xFF8F4E	0xFF8F4F	1	FT-891 Clarifier Long-Press XIT Toggle	reserved (external): temporary RX/TX clarifier override and press-armed state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/clar-xit
 0xFF8F50	0xFF8F90	64	FT-891 S-Meter Hold	reserved (external): RX peak history, identity and timer — https://github.com/rwjblue/ft-891-patches/tree/main/patches/s-meter-hold
 0xFF8F90	0xFF8F94	4	FT-891 F-LIST Function Pages	reserved (external): pending MODS key, binding prompt/result, destination and notice timeout — https://github.com/rwjblue/ft-891-patches/tree/main/patches/function-pages
 0xFF8F94	0xFF8FF0	92	FT-891 Hybrid Per-Mode & Two-Page Soft Keys ([F]+[CLAR])	reserved (external): RAM magic ('H2'), active class, migrated flag, 80 B FRAM mirror and UI prompt state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/softkey-pages
