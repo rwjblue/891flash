@@ -104,21 +104,40 @@ also the [reported runtime conflict](https://github.com/fventuri/891flash/issues
 Check the whole ledger before using a high address: other projects reserve
 space here too.
 
-## The DSP image (`.dat`)
+## The DSP image (`.dat`) and L2 ledgers
 
 The DSP board is **not** a 0x60000 flash arena — it is a TI boot-table `.dat`
-(`AH065_V0205.dat`), a header followed by load records terminated by a zero record. There
-is no erased-`0xFF` cave; instead a DSP patch **appends a new record** (the cave, load
-address `0x1183F000`) and the file **grows**. The patch format handles this with a `"dat"`
-target (see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md)):
+(`AH065_V0205.dat`), a 12-byte header (`[length, checksum, entry]`) followed by
+4-byte-aligned L2 RAM (`[0x11800000, 0x11840000)`) load records terminated by a
+`0x00000000` word. Rather than writing into an erased-`0xFF` region, a DSP patch
+appends one or more new L2 load records and the `.dat` file grows.
 
-- the new boot-table **length + checksum** header bytes (offsets `0x00`/`0x04`) are carried
-  as ordinary regions, so the author must compute them, not the patch tool;
-- the appended cave is a single region at `offset == base_size`.
+Both `ft891patch` and the web app compose multiple DSP patches in **DSP L2 address space**
+(see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md#dsp-dat-l2-and-legacy-dat-targets)):
 
-Only one DSP patch exists today (the scope's `dsp` target), so there is no DSP cave ledger;
-a second load address alone would not resolve overlapping header or append
-writes. Compose and validate the boot table as a whole.
+- **`"format": "dat-l2"`** expresses in-place hooks by L2 virtual address (`regions`) and
+  appended caves as 4-byte-aligned L2 load records (`sections`); the tools re-synthesize the
+  boot-table length, checksum, and terminator automatically and reject overlapping hooks or
+  overlapping L2 sections.
+- **Legacy `"format": "dat"`** targets (such as `patches/ft891_scope.patch.json`) are
+  transparently lifted to L2 space against the pristine stock `.dat`, so they stack with
+  `"dat-l2"` patches in either order.
+- **128 KiB (2-sector) safe ceiling and low-L2 guard:** stock `AH065_V0205.dat` is 124,260
+  bytes (`0x1E564`). Both `ft891patch` and `ft891flash`/WebSerial reject sections overlapping
+  `l2_unloaded_low` (`[0x11800000, 0x11802000)`, reserved for the SBL/reset stub) and bound
+  DSP `.dat` images by default to **131,072 bytes (`0x20000`, two 64 KiB SPI NOR sectors)**,
+  which is the hardware-proven safe limit (`-allow-oversize-dsp` / `--allow-oversize-dsp`
+  overrides the size ceiling only for explicit bench testing).
+
+Because DSP code caves and DSP scratch buffers share the same 256 KiB L2 RAM address space
+(`[0x11800000, 0x11840000)`), check **both** DSP ledgers (plus stock sections and stock
+runtime RAM/stack) before choosing an address:
+
+- [`cave_dsp.tsv`](cave_dsp.tsv) — loaded DSP `.dat` boot-table sections (e.g. `ft891_scope`
+  `rec8` at `[0x1183F000, 0x1183FE88)`).
+- [`ram_dsp.tsv`](ram_dsp.tsv) — uninitialized DSP L2 runtime scratch buffers and virtual
+  address windows (e.g. `ft891_scope` FFT/spectrum buffers at `[0x1183A000, 0x1183C400)` and
+  virtual peek triggers at `[0x1183FF00, 0x11840000)`).
 
 ## Shared scratch RAM and FRAM
 
@@ -140,7 +159,8 @@ picking addresses and add your claimed ranges alongside your cave entry.
 ## Current allocations
 
 Use the ledgers directly: [MAIN flash](cave_main.tsv), [PANEL flash](cave_panel.tsv),
-[MAIN RAM](ram_main.tsv) and [external FRAM](fram.tsv). They include reservations
+[DSP L2 caves](cave_dsp.tsv), [MAIN RAM](ram_main.tsv), [DSP L2 RAM](ram_dsp.tsv) and
+[external FRAM](fram.tsv). They include reservations
 for [external patches](https://github.com/rwjblue/ft-891-patches/tree/main/patches),
 not necessarily bundled JSON. Check the actual patch versions, too: the ledgers
 may lag a new change and can't prove that stock firmware leaves a range unused.

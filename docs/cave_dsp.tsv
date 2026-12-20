@@ -1,0 +1,2 @@
+from_hex	to_hex	size_bytes	patch	notes
+0x1183F000	0x1183FE88	3720	FT-891 DSP-FFT Scope (ZS CAT)	rec8: DSP FFT spectrum cave code + zero-init state block (0x1183FE00..0x1183FE88), hook @0x1180EB24
