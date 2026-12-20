@@ -5,6 +5,7 @@
 //   { id?, name, version, note, requires?: string[], conflicts?: string[],
 //     targets: { main: Target, panel: Target, ... } }
 //   Target = { base_name, base_size, base_sha256, result_sha256,
+//              requires?: string[],
 //              regions: [ { offset: "0x1c883", hex: "09...", expect?: "aa..." }, ... ] }
 // A region carries only the mod author's replacement bytes — no Yaesu code.
 //
@@ -175,7 +176,7 @@ export function patchId(patch, filename = '') {
 /**
  * Validate declared `requires` and `conflicts` across a set of patches targeting
  * the same board, independent of apply order. Throws on the first violation.
- * @param {Array<{patch:object, name?:string, filename?:string}>} entries
+ * @param {Array<{patch:object, name?:string, filename?:string, target?:string}>} entries
  */
 export function validatePatchDeps(entries) {
   const present = new Map();
@@ -192,7 +193,19 @@ export function validatePatchDeps(entries) {
     present.set(r.id, r);
   }
   for (const { entry, id, label } of resolved) {
-    const requires = (entry.patch && entry.patch.requires) || [];
+    const targets = entry.patch && entry.patch.targets;
+    const targetObj = entry.target && targets && Object.prototype.hasOwnProperty.call(targets, entry.target)
+      ? targets[entry.target]
+      : null;
+    let requires;
+    if (targetObj && targetObj.requires != null) {
+      if (!Array.isArray(targetObj.requires)) {
+        throw new Error(`${label}: target "${entry.target}" requires must be an array`);
+      }
+      requires = targetObj.requires;
+    } else {
+      requires = (entry.patch && entry.patch.requires) || [];
+    }
     const conflicts = (entry.patch && entry.patch.conflicts) || [];
     for (const req of requires) {
       const reqId = normalizePatchId(req);
