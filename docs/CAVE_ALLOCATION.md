@@ -147,8 +147,9 @@ RAM bytes or external SPI FRAM addresses. Two companion ledgers use the same
 half-open `[from_hex, to_hex)` TSV format to track non-flash state:
 
 - [`ram_main.tsv`](ram_main.tsv) — MAIN RAM claimed by patches (notably
-  the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
-  `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`).
+  the scratch window starting at `0xFF8F00`, the DSP-FFT Scope buffers at
+  `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`, and external patch caches
+  above scope starting at `0xFF9548`).
 - [`fram.tsv`](fram.tsv) — external FRAM (`MB85RS256A`, 32 KB) claimed by
   patches for persistent settings, including Per-Mode Soft Keys and the
   external patches below.

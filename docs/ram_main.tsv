@@ -5,14 +5,16 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF8F0A	0xFF8F0E	4	FT-891 Per-Mode Soft Keys	RAM-init magic 0xA55A (0xFF8F0A-0xFF8F0B), FRAM scratch (0xFF8F0C), active class stash (0xFF8F0D)
 0xFF8F10	0xFF8F13	3	FT-891 Per-Mode Soft Keys	shadow of the live [A]/[B]/[C] bytes as last loaded or saved for the current class (v1.1)
 0xFF8F20	0xFF8F2B	11	FT-891 IF-SHIFT/WIDTH preserve	snapshot buffer for active filter record 0xFF207B-0xFF2085
-0xFF8F40	0xFF8F44	4	FT-891 MAIN Badge Bus	reserved (external): last badge position per slot — https://github.com/rwjblue/ft-891-patches/tree/main/patches/badge-bus
 0xFF8F44	0xFF8F4E	10	FT-891 SWR Hold	reserved (external): peak SWR history, identity and timer — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-hold
 0xFF8F4E	0xFF8F4F	1	FT-891 Clarifier Long-Press XIT Toggle	reserved (external): temporary RX/TX clarifier override and press-armed state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/clar-xit
 0xFF8F50	0xFF8F90	64	FT-891 S-Meter Hold	reserved (external): RX peak history, identity and timer — https://github.com/rwjblue/ft-891-patches/tree/main/patches/s-meter-hold
 0xFF8F90	0xFF8F94	4	FT-891 F-LIST Function Pages	reserved (external): pending MODS key, binding prompt/result, destination and notice timeout — https://github.com/rwjblue/ft-891-patches/tree/main/patches/function-pages
 0xFF8F94	0xFF8FF0	92	FT-891 Hybrid Per-Mode & Two-Page Soft Keys ([F]+[CLAR])	reserved (external): RAM magic ('H2'), active class, migrated flag, 80 B FRAM mirror and UI prompt state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/softkey-pages
+0xFF8FF0	0xFF8FF4	4	FT-891 Band Scope Auto Level	reserved (external): cold-boot magic (0x5341), enabled flag and pad — https://github.com/rwjblue/ft-891-patches/tree/main/patches/scope-auto-level
+0xFF8FF4	0xFF8FFC	8	FT-891 MAIN Badge Bus	reserved (external): last badge position per slot (8 slots) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/badge-bus
 0xFF9000	0xFF9006	6	FT-891 Customizable Menu & F-LIST Favorites ([F]+[A]/[B]/[C])	reserved (external): RAM cache magic (0xFA55) + 4 B FRAM mirror ('F' + 3 slots) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites
-0xFF9006	0xFF900C	6	FT-891 Shift MULTI	reserved (external): RAM cache magic (0x1D1E) + 3 B FRAM mirror ('M' + reserved + shift) + toast sentinel — https://github.com/rwjblue/ft-891-patches/tree/main/patches/shift-multi
+0xFF9006	0xFF900C	6	FT-891 Shift MULTI	reserved (external): RAM cache magic (0x1D1E) + 3 B FRAM mirror ('S'/'M' + reserved + shift) + toast sentinel — https://github.com/rwjblue/ft-891-patches/tree/main/patches/shift-multi
+0xFF900C	0xFF9014	8	FT-891 SWR Audio Tone	reserved (external): cold-boot magic (0x5354), enabled flag, state, timer and pitch step — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-tone
 0xFF9016	0xFF9017	1	FT-891 Shared 32-Key Dispatch Bus & [F]-Shift Preview	reserved (external): [F] 2-second hold extension state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/key-bus
 0xFF9017	0xFF9018	1	FT-891 Shift MULTI	reserved (external): current [F] press state (stock, shifted turn, or deferred Menu exit) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/shift-multi
 0xFF9018	0xFF901F	7	FT-891 Operating Profiles / Mode Presets	reserved (external): RAM cache magic, picker state and commit scratch — https://github.com/rwjblue/ft-891-patches/tree/main/patches/profiles
@@ -23,10 +25,13 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9040	0xFF9050	16	FT-891 SWR Sweep	reserved (external): frozen SWR samples 16-31 — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-sweep
 0xFF9050	0xFF9054	4	FT-891 F-LIST Function Pages	reserved (external): grid state, cursor, tool count and timeout — https://github.com/rwjblue/ft-891-patches/tree/main/patches/function-pages
 0xFF9054	0xFF9058	4	FT-891 Manual SWR Plot	reserved (external): scratch workspace lease token — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-plot
+0xFF9058	0xFF905D	5	FT-891 Eco Backlight Dimming (MAIN + PANEL)	reserved (external): idle timer, magic, preset and dim stage — https://github.com/rwjblue/ft-891-patches/tree/main/patches/eco-dim
 0xFF905D	0xFF905E	1	FT-891 SWR Sweep	reserved (external): dial snapshot — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-sweep
 0xFF9060	0xFF9064	4	FT-891 Customizable Menu & F-LIST Favorites ([F]+[A]/[B]/[C])	reserved (external): live menu focus, selection and countdown — https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites
 0xFF9064	0xFF9070	12	FT-891 SWR Sweep	reserved (external): frozen SWR samples 32-40, cursor and bottom frequency — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-sweep
 0xFF9070	0xFF9086	22	FT-891 SSB Voice-Memory CQ Repeat	reserved (external): volatile repeat state, operating-context snapshot, session cap and countdown timers — https://github.com/rwjblue/ft-891-patches/tree/main/patches/voice-memory-repeat
+0xFF9086	0xFF908A	4	FT-891 Momentary Band Badge	reserved (external): band-badge countdown, shown band, last band and flags — https://github.com/rwjblue/ft-891-patches/tree/main/patches/band-badge
+0xFF908A	0xFF908E	4	FT-891 Eco Backlight Dimming (MAIN + PANEL)	reserved (external): wake flags and previous encoder snapshots — https://github.com/rwjblue/ft-891-patches/tree/main/patches/eco-dim
 0xFF908F	0xFF9090	1	FT-891 Mode & Sideband Select	reserved (external): picker phase and pending sideband cursor — https://github.com/rwjblue/ft-891-patches/tree/main/patches/mode-select
 0xFF9090	0xFF9092	2	FT-891 MAIN Lifecycle Bus	reserved (external): initialization flag and pending cancellation reason — https://github.com/rwjblue/ft-891-patches/tree/main/patches/lifecycle-bus
 0xFF9092	0xFF9094	2	FT-891 SWR Sweep	reserved (external): scan phase and countdown — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-sweep
@@ -42,3 +47,8 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9340	0xFF9540	512	FT-891 DSP-FFT Scope (ZS CAT)	SPECRAM front buffer (double-buffered snapshot for ZS7)
 0xFF9540	0xFF9541	1	FT-891 DSP-FFT Scope (ZS CAT)	FRONT_FC latched frame counter (tear guard)
 0xFF9544	0xFF9548	4	FT-891 DSP-FFT Scope (ZS CAT)	MASK32 18-bit chunk completion bitmask
+0xFF9548	0xFF954C	4	FT-891 Band Key Mode (Picker / Up-Down)	reserved (external): cold-boot magic, Menu 19-05 mode and spent-FAST chord flag — https://github.com/rwjblue/ft-891-patches/tree/main/patches/band-key
+0xFF954C	0xFF9550	4	FT-891 Per-Band / Per-VFO Filter & DSP Preserve	reserved (external): cold-boot magic and Menu 19-06 mode cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/band-filters
+0xFF9550	0xFF9554	4	FT-891 DATA Mode Default IF Width	reserved (external): cold-boot magic and Menu 19-07 width preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/data-wide-default
+0xFF9554	0xFF9558	4	FT-891 SWR Hold	reserved (external): cold-boot magic and Menu 19-08 timeout preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-hold
+0xFF9558	0xFF955C	4	FT-891 S-Meter Hold	reserved (external): cold-boot magic and Menu 19-09 timeout preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/s-meter-hold
