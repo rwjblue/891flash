@@ -5,10 +5,8 @@
 //   { id?, name, version, note, requires?: string[], conflicts?: string[],
 //     targets: { main: Target, panel: Target, dsp: Target, ... } }
 //   Flat Target   = { base_name, base_size, base_sha256, result_sha256?,
-//                     requires?: string[],
 //                     regions: [ { offset: "0x1c883", hex: "09...", expect?: "aa..." }, ... ] }
 //   DSP dat-l2    = { format: "dat-l2", base_name, base_size, base_sha256, result_sha256?,
-//                     requires?: string[],
 //                     sections?: [ { address: "0x1183e000", hex: "..." } ],
 //                     regions?:  [ { offset: "0x11815170", hex: "...", expect?: "..." } ] }
 //   DSP dat       = legacy raw-offset TI DSP boot table, transparently lifted to L2 space.
@@ -20,7 +18,7 @@
 export const DSP_L2_START = 0x11800000;
 export const DSP_L2_RESERVED_LOW_END = 0x11802000; // l2_unloaded_low [0x11800000, 0x11802000): SBL/reset-stub low 8 KiB
 export const DSP_L2_END = 0x11840000;
-export const DSP_SAFE_MAX_BYTES = 0x20000; // 128 KiB (2 x 64 KiB SPI flash sectors)
+export const DSP_SAFE_MAX_BYTES = 0x30000; // 192 KiB (3 x 64 KiB SPI flash sectors; ft891_eq HW-proven at 144,628 B)
 
 /** SHA-256 of a byte array as lowercase hex (Web Crypto; needs a secure context). */
 export async function sha256hex(bytes) {
@@ -412,7 +410,7 @@ async function composeDSP(stockDat, items, opts = {}) {
   // Stage 4: Safe ceiling check, round-trip validation, single-patch digest check.
   if (out.length > DSP_SAFE_MAX_BYTES && !opts.allowOversizeDsp) {
     throw new Error(
-      `DSP output image is ${out.length} bytes (0x${out.length.toString(16)}), exceeding the 128 KiB (0x${DSP_SAFE_MAX_BYTES.toString(16)}, 2-sector) hardware-proven ceiling by ${out.length - DSP_SAFE_MAX_BYTES} bytes`);
+      `DSP output image is ${out.length} bytes (0x${out.length.toString(16)}), exceeding the 192 KiB (0x${DSP_SAFE_MAX_BYTES.toString(16)}, 3-sector) hardware-proven ceiling by ${out.length - DSP_SAFE_MAX_BYTES} bytes`);
   }
   parseDSP(out);
   if (items.length === 1 && items[0].target.result_sha256) {
@@ -513,7 +511,10 @@ export function patchId(patch, filename = '') {
 /**
  * Validate declared `requires` and `conflicts` across a set of patches targeting
  * the same board, independent of apply order. Throws on the first violation.
- * @param {Array<{patch:object, name?:string, filename?:string, target?:string}>} entries
+ * Entries with `skipped: true` are part of the declared build set (so they can
+ * satisfy another patch's `requires` or trigger a `conflicts` error) without
+ * having their own `requires`/`conflicts` enforced on this board.
+ * @param {Array<{patch:object, name?:string, filename?:string, target?:string, skipped?:boolean}>} entries
  */
 export function validatePatchDeps(entries) {
   const present = new Map();
@@ -530,6 +531,7 @@ export function validatePatchDeps(entries) {
     present.set(r.id, r);
   }
   for (const { entry, id, label } of resolved) {
+    if (entry.skipped) continue;
     const targets = entry.patch && entry.patch.targets;
     const targetObj = entry.target && targets && Object.prototype.hasOwnProperty.call(targets, entry.target)
       ? targets[entry.target]
@@ -581,9 +583,18 @@ export async function applyPatches(image, entries, opts = {}) {
   const running = copyImage(image);
   const baseSize = running.length;
   const baseHash = await sha256hex(running);
-  // keep only patches that actually touch this target, in the given order
-  const relevant = entries.filter((e) => ((e.patch.targets || {})[e.target]));
-  validatePatchDeps(relevant);
+  // keep only patches that actually touch this target, in the given order,
+  // while still passing skipped patches to validatePatchDeps so non-target
+  // prerequisites in the declared build set satisfy top-level `requires`.
+  const relevant = [];
+  const depEntries = entries.map((e) => {
+    if ((e.patch.targets || {})[e.target]) {
+      relevant.push(e);
+      return e;
+    }
+    return { ...e, skipped: true };
+  });
+  validatePatchDeps(depEntries);
   if (relevant.length === 0) return { image: running, applied: [] };
 
   const prepared = [];

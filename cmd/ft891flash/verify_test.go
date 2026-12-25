@@ -45,7 +45,7 @@ func TestPreparedDigest(t *testing.T) {
 		t.Fatal("accepted altered image with same vector")
 	}
 
-	// DSP prepareImage enforces the 128 KiB ceiling by default and respects allowOversizeDSP.
+	// DSP prepareImage enforces the 192 KiB ceiling by default and respects allowOversizeDSP.
 	dspPath := filepath.Join(t.TempDir(), "oversize.dat")
 	oversize := makeTestDSP(0x11802000, []struct {
 		addr uint32
@@ -54,7 +54,7 @@ func TestPreparedDigest(t *testing.T) {
 	if err := os.WriteFile(dspPath, oversize, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareImage(dspPath, "dsp", ""); err == nil || !strings.Contains(err.Error(), "128 KiB") {
+	if _, err := prepareImage(dspPath, "dsp", ""); err == nil || !strings.Contains(err.Error(), "192 KiB") {
 		t.Fatalf("prepareImage accepted oversize DSP by default: %v", err)
 	}
 	if got, err := prepareImageWithOptions(dspPath, "dsp", "", true); err != nil || !bytes.Equal(got, oversize) {

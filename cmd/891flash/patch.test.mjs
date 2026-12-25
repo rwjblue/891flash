@@ -134,3 +134,43 @@ test('non-empty per-target requires is enforced and non-array target.requires is
     /requires must be an array/,
   );
 });
+
+test('skipped non-target prerequisite satisfies top-level requires in applyPatches', async () => {
+  const mainBase = Uint8Array.of(0x00, 0x01);
+  const panelBase = Uint8Array.of(0x10, 0x11);
+  const mainHash = await sha256hex(mainBase);
+  const panelHash = await sha256hex(panelBase);
+
+  const keyhookChain = {
+    id: 'keyhook-chain',
+    name: 'Key Hook Chain',
+    targets: {
+      main: makeTarget(mainBase, mainHash, '0x0', 'aa', '00'),
+    },
+  };
+
+  const eq = {
+    id: 'eq',
+    name: 'RX Audio EQ',
+    requires: ['keyhook-chain'],
+    targets: {
+      main: makeTarget(mainBase, mainHash, '0x1', 'bb', '01'),
+      panel: makeTarget(panelBase, panelHash, '0x0', 'cc', '10'),
+    },
+  };
+
+  // Passing the MAIN-only prerequisite alongside the multi-board patch satisfies
+  // top-level `requires` when building PANEL (matching ft891patch CLI behavior).
+  const ok = await applyPatches(panelBase, [
+    { patch: keyhookChain, target: 'panel' },
+    { patch: eq, target: 'panel' },
+  ]);
+  assert.deepEqual(ok.image, Uint8Array.of(0xcc, 0x11));
+  assert.equal(ok.applied.length, 1);
+
+  // Omitting the prerequisite when target.requires is not set still fails.
+  await assert.rejects(
+    applyPatches(panelBase, [{ patch: eq, target: 'panel' }]),
+    /requires patch "keyhook-chain"/,
+  );
+});

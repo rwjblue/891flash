@@ -709,7 +709,7 @@ func main() {
 		fCatBaud          = flag.Int("cat-baud", 0, "CAT baud rate for --check-versions (0 probes 38400, 19200, 9600, 4800)")
 		fInstalledVer     = flag.String("installed-version", "", "Installed board version VV-RR from Menu 18-01/18-02/18-03 or --check-versions (required for live --dsp writes)")
 		fImageVer         = flag.String("image-version", "", "Target image version VV-RR (optional; defaults to Dec 2022 public version)")
-		fAllowOversizeDSP = flag.Bool("allow-oversize-dsp", false, "Allow DSP .dat images larger than the 128 KiB (0x20000) 2-sector NOR ceiling")
+		fAllowOversizeDSP = flag.Bool("allow-oversize-dsp", false, "Allow DSP .dat images larger than the 192 KiB (0x30000) 3-sector NOR ceiling")
 		expected          string
 		reportPath        = flag.String("report", "", "Save MAIN/PANEL diagnostics to a new local JSON file")
 		fList             = flag.Bool("list", false, "List available serial ports and exit")

@@ -449,7 +449,7 @@ test('DSP checks length, checksum, sections, entry and terminator before sync', 
     await assert.rejects(flashDsp({}, { firmware }), /DSP/);
 });
 
-test('validateDSP enforces stock/scope pass, L2 bounds, l2_unloaded_low exclusion, and 128 KiB NOR ceiling', async () => {
+test('validateDSP enforces stock/scope/eq pass, L2 bounds, l2_unloaded_low exclusion, and 192 KiB NOR ceiling', async () => {
   const mk = (entry, specs) => serializeDSP(entry, specs.map(([addr, size]) => ({ addr, data: new Uint8Array(size) })));
 
   // Exact section layout of stock AH065_V0205.dat (124,260 B) and ft891_scope (127,988 B).
@@ -504,15 +504,18 @@ test('validateDSP enforces stock/scope pass, L2 bounds, l2_unloaded_low exclusio
   assert.throws(() => validateDSP(mk(0x11802000, [[0x11802000, 6]])), /unaligned/);
   assert.throws(() => validateDSP(mk(0x11802000, [[0x11802000, 16], [0x11802008, 16]])), /overlapping/);
 
-  // 2-sector NOR ceiling: exact 131,072 B passes; 131,076 B fails by default, passes with allowOversizeDsp.
-  const exactCeiling = mk(0x11802000, [[0x11802000, 0x20000 - 24]]);
-  assert.equal(exactCeiling.length, 131072);
+  // 3-sector NOR ceiling: 144,628 B (ft891_eq size) and exact 196,608 B pass; 196,612 B fails by default, passes with allowOversizeDsp.
+  const eqSized = mk(0x11802000, [[0x11802000, 144628 - 24]]);
+  assert.equal(eqSized.length, 144628);
+  validateDSP(eqSized);
+  const exactCeiling = mk(0x11802000, [[0x11802000, 0x30000 - 24]]);
+  assert.equal(exactCeiling.length, 196608);
   validateDSP(exactCeiling);
 
-  const oversize = mk(0x11802000, [[0x11802000, 0x20000 - 20]]);
-  assert.equal(oversize.length, 131076);
-  assert.throws(() => validateDSP(oversize), /128 KiB/);
-  await assert.rejects(flashDsp({}, { firmware: oversize }), /128 KiB/);
+  const oversize = mk(0x11802000, [[0x11802000, 0x30000 - 20]]);
+  assert.equal(oversize.length, 196612);
+  assert.throws(() => validateDSP(oversize), /192 KiB/);
+  await assert.rejects(flashDsp({}, { firmware: oversize }), /192 KiB/);
   validateDSP(oversize, { allowOversizeDsp: true });
   await prepareImage('dsp', { firmware: oversize, allowOversizeDsp: true });
 });
@@ -644,7 +647,7 @@ test('parseDSP rejects malformed, unaligned, out-of-L2, and overlapping .dat ima
   }
 });
 
-test('DSP dat-l2 solo, dat-l2 stacking, legacy dat lift, overlap errors and 128 KiB ceiling', async () => {
+test('DSP dat-l2 solo, dat-l2 stacking, legacy dat lift, overlap errors and 192 KiB ceiling', async () => {
   const sec0 = new Uint8Array(64).fill(0x11);
   const sec1 = new Uint8Array(32).fill(0x22);
   const stock = serializeDSP(0x11802000, [
@@ -780,19 +783,19 @@ test('DSP dat-l2 solo, dat-l2 stacking, legacy dat lift, overlap errors and 128 
     /overlaps/,
   );
 
-  // 128 KiB (0x20000) ceiling rejected by default, allowed with allowOversizeDsp.
-  const bigStock = serializeDSP(0x11802000, [{ addr: 0x11802000, data: new Uint8Array(0x1f000) }]);
+  // 192 KiB (0x30000) ceiling rejected by default, allowed with allowOversizeDsp.
+  const bigStock = serializeDSP(0x11802000, [{ addr: 0x11802000, data: new Uint8Array(0x2f000) }]);
   const bigPatch = {
     id: 'big', name: 'Big',
     targets: {
       dsp: {
         format: 'dat-l2', base_name: 'big.dat', base_size: bigStock.length,
         base_sha256: await sha256hex(bigStock),
-        sections: [{ address: '0x11830000', hex: toHex(new Uint8Array(0x2000)) }],
+        sections: [{ address: '0x11834000', hex: toHex(new Uint8Array(0x2000)) }],
       },
     },
   };
-  await assert.rejects(applyPatch(bigStock, bigPatch, { target: 'dsp' }), /128 KiB/);
+  await assert.rejects(applyPatch(bigStock, bigPatch, { target: 'dsp' }), /192 KiB/);
   const okBig = await applyPatch(bigStock, bigPatch, { target: 'dsp', allowOversizeDsp: true });
-  assert.ok(okBig.image.length > 0x20000);
+  assert.ok(okBig.image.length > 0x30000);
 });

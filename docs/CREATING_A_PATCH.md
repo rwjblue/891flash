@@ -27,7 +27,6 @@ source, not the v1.1.0 binaries.
       "base_size": 393216,
       "base_sha256": "…",           // SHA-256 of the exact official image this targets
       "result_sha256": "…",         // optional: SHA-256 after patching (single-patch check)
-      "requires": ["shared-bus"],   // optional per-board override (defaults to top-level requires; [] = none for this board)
       "regions": [
         { "offset": "0x2f130", "expect": "ff…", "hex": "5e02…" }
       ]
@@ -87,18 +86,19 @@ address space** (`[0x11800000, 0x11840000)`) and re-synthesize the 12-byte boot-
     every other stacked patch's sections).
   - Older binaries that do not understand `"dat-l2"` fail closed with an unknown-format error.
   - Build a `dat-l2` patch with `ft891patch make -format dat-l2`.
-- **Legacy `"format": "dat"` (e.g. `patches/ft891_scope.patch.json`):**
+- **Legacy `"format": "dat"` (e.g. `patches/ft891_scope.patch.json`, `patches/ft891_eq.patch.json`):**
   - Carries raw file-offset edits (including header length/checksum bytes at `0x00`/`0x04`)
-    and an appended record at `offset == base_size` with `result_size`.
+    and appended record(s) with `result_size`.
   - When applied or stacked, the tools **transparently lift** a legacy `"dat"` target against
     the pristine stock `.dat` into L2 in-place edits + appended L2 sections, preserving its
     `expect` preconditions so it can stack cleanly with `"dat-l2"` patches in either order.
-- **128 KiB (2-sector) hardware-proven ceiling:**
+- **192 KiB (3-sector) hardware-proven ceiling:**
   - Stock `AH065_V0205.dat` is 124,260 bytes (`0x1E564`). `ft891patch`, `ft891flash`, and the
-    WebSerial app enforce a default ceiling of **131,072 bytes (`0x20000`, two 64 KiB SPI NOR
-    sectors)** on DSP `.dat` images because images crossing into a third SPI flash sector have
-    not been proven safe on hardware. `-allow-oversize-dsp` / `--allow-oversize-dsp` overrides
-    this check only for explicit bench testing.
+    WebSerial app enforce a default ceiling of **196,608 bytes (`0x30000`, three 64 KiB SPI NOR
+    sectors)** on DSP `.dat` images — matching the 3-sector envelope hardware-verified by
+    `ft891_eq` v1.0 (144,628 bytes) while stopping images before unproven higher NOR sectors.
+    `-allow-oversize-dsp` / `--allow-oversize-dsp` overrides this check only for explicit bench
+    testing.
 
 ### What the tools check
 
@@ -106,24 +106,24 @@ address space** (`[0x11800000, 0x11840000)`) and re-synthesize the 12-byte boot-
   decoded input hash and **first patch**. Other patches lacking that board
   are skipped. The browser uses the selected board; `-target` also bypasses
   automatic selection. Neither is a substitute for checking your inputs.
-- **`base_sha256` and `base_size`.** Every applicable target must match the
-  original input, even with an explicit target or several patches.
-- **`expect`.** The tools check these bytes against the running image when
-  supplied. Every in-place region after the first applicable patch must have
-  them (new DSP `sections` are disjoint L2 allocations and need no `expect`).
-  That puts Quick Dial v1.4 first on MAIN.
-- **`result_sha256`** is optional. Both tools check it when exactly one
-  patch applies to the board. A skipped patch doesn't count. A standalone
-  result hash is **not** a checksum of a combined stack.
+- **`base_sha256` and `expect`.** Every applicable target must match the
+  original input's `base_sha256` and `base_size`. After the first patch, every
+  in-place region must carry `expect` bytes verified against the running image
+  (new DSP `sections` are disjoint L2 allocations and need no `expect`). A
+  supplied `expect` is checked even on the first patch.
+- **`result_sha256`** is optional. The CLI checks it when given one `-patch`;
+  the browser checks it when one selected patch applies to that board.
+  A standalone result hash is **not** a checksum of a combined stack.
 - **Collisions.** Overlapping in-place writes or overlapping DSP L2 sections
   in the same invocation are rejected.
 - **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
-  be present among the patches targeting that board, and any pair where either patch
-  lists the other in `conflicts` is rejected before writing. Multi-board patches can
-  also set `targets.<board>.requires` (including `[]` for a board with no board-level
-  dependencies) to override the top-level `requires` during single-board validation;
-  when omitted, top-level `requires` applies. A patch's ID is its
-  explicit `id` field when set, or its normalized filename stem (stripping
+  be present in the declared patch set (including non-target patches skipped for the
+  current board), and any pair where either patch lists the other in `conflicts` is
+  rejected before writing. Multi-board patches can also set `targets.<board>.requires`
+  (including `[]` for a board with no board-level dependencies) to override the
+  top-level `requires` so single-board builds work standalone without passing
+  prerequisites from other boards; when omitted, top-level `requires` applies. A patch's
+  ID is its explicit `id` field when set, or its normalized filename stem (stripping
   `.patch.json`/`.json` and an optional `ft891_`/`ft891-` prefix, with `_` normalized
   to `-`).
 
@@ -172,8 +172,8 @@ ft891customlogo patch  --png logo.png --out mylogo.patch.json --name "My Call"
 
 Use one invocation per board. Put a patch matching the stock image first.
 Repeat `-patch` in application order; `requires` checks presence, not order,
-and never downloads dependencies. Check that every later region has `expect`.
-Even with separate caves, check for shared hooks, RAM and FRAM.
+and never downloads dependencies. Check that every later region has `expect`
+if its base hash won't match the running image. Even with separate caves, check for shared hooks, RAM and FRAM.
 Test the behavior of the whole stack.
 
 Apply a stack:
@@ -183,8 +183,8 @@ Apply a stack:
 ft891patch patch -in AH065_M_V0110.bin -patch a.patch.json -patch b.patch.json -out out.bin
 ```
 
-Or select the whole set in the web app. Use **Check image offline** to
-apply and validate the stack without opening a serial port.
+Or select the whole set in the web app. **Dry run skips patch application.**
+To inspect a stack without a radio, prepare a local file with `ft891patch`.
 
 ## Checklist before publishing
 

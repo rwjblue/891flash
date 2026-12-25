@@ -1,6 +1,8 @@
 from_hex	to_hex	size_bytes	patch	notes
 0xFF8F00	0xFF8F02	2	FT-891 WAIT Defer (FC-50 scanning)	hold-off counter (0xFF8F00) and dial-counter shadow (0xFF8F01)
 0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	FAST/chord phase (0 stock, 1 FAST, 2 chord, 0x10 spent FAST)
+0xFF8F06	0xFF8F07	1	FT-891 Front-Panel Key-Hook Chain	SUP_BU: slot-0 (bandupdown) suppress-stock flag; head pre-clears to 0, handler sets 1 to skip stock key processing
+0xFF8F07	0xFF8F08	1	FT-891 Front-Panel Key-Hook Chain	SUP_EQ: slot-1 (eq) suppress-stock flag; head pre-clears to 0, EQ handler defaults it to 1 and clears to 0 only on its pass-through exit
 0xFF8F08	0xFF8F09	1	FT-891 Per-Mode Soft Keys	lastclass (0..3, or 0xFF uninitialised)
 0xFF8F0A	0xFF8F0E	4	FT-891 Per-Mode Soft Keys	RAM-init magic 0xA55A (0xFF8F0A-0xFF8F0B), FRAM scratch (0xFF8F0C), active class stash (0xFF8F0D)
 0xFF8F10	0xFF8F13	3	FT-891 Per-Mode Soft Keys	shadow of the live [A]/[B]/[C] bytes as last loaded or saved for the current class (v1.1)
@@ -38,6 +40,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9094	0xFF90FC	104	FT-891 MAIN Shared Scratch Bus	reserved (external): 8 B control header and 96 B shared workspace — https://github.com/rwjblue/ft-891-patches/tree/main/patches/scratch-bus
 0xFF90FC	0xFF9100	4	FT-891 SWR Sweep	reserved (external): scratch workspace lease token — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-sweep
 0xFF9100	0xFF9103	3	FT-891 DSP-FFT Scope (ZS CAT)	PEEKFLAG (0xFF9100), CAPCNT (0xFF9101), EXPLEN (0xFF9102)
+0xFF9100	0xFF91D0	208	FT-891 RX Audio Equalizer (16-band graphic EQ)	ZE CAT shadows: CURGAINS 0xFF9100 (16 B), ZSCRATCH 0xFF9110, MAGBUF 0xFF9120, INITFLAG 0xFF9122 (4 B), MODESHDW 0xFF9126, CURCOEF 0xFF9130 (60 B), PSCRATCH 0xFF9170 (64 B); on-radio UI state 0xFF9190-0xFF91B2; RCL preview buffer 0xFF91C0 (16 B). ⚠ overlaps the ZS scope RAM (0xFF9100+) -> declared conflict with scope (both own the DSP)
 0xFF9104	0xFF9108	4	FT-891 DSP-FFT Scope (ZS CAT)	TMP 32-bit DSP peek address
 0xFF9108	0xFF910C	4	FT-891 DSP-FFT Scope (ZS CAT)	WSTART (0xFF9108), WCOUNT (0xFF910A) — ZS4 transfer window (bins)
 0xFF9111	0xFF9114	3	FT-891 DSP-FFT Scope (ZS CAT)	CHUNKPEND (0xFF9111), CHUNKST (0xFF9112), CHUNKCNT (0xFF9113)
@@ -52,3 +55,10 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9550	0xFF9554	4	FT-891 DATA Mode Default IF Width	reserved (external): cold-boot magic and Menu 19-07 width preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/data-wide-default
 0xFF9554	0xFF9558	4	FT-891 SWR Hold	reserved (external): cold-boot magic and Menu 19-08 timeout preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/swr-hold
 0xFF9558	0xFF955C	4	FT-891 S-Meter Hold	reserved (external): cold-boot magic and Menu 19-09 timeout preset cache — https://github.com/rwjblue/ft-891-patches/tree/main/patches/s-meter-hold
+0xFF955C	0xFF9578	28	FT-891 CW Send Decoder	reserved (external): Setting, notice, key timing, Morse path and 15-byte sub-line — https://github.com/rwjblue/ft-891-patches/tree/main/patches/cw-decode
+0xFF9578	0xFF957C	4	FT-891 MAIN TX Bus	reserved (external): Latched TX power ceiling in watts, pending Quick Tune stable stop, and SWR Sweep relay-hold/blank flags + per-burst watchdog — https://github.com/rwjblue/ft-891-patches/tree/main/patches/tx-bus
+0xFF957C	0xFF958C	16	FT-891 Quick Tune Carrier	reserved (external): Quick Tune settings cache (4 B) and per-request AUTO qualification (12 B) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/quick-tune
+0xFF958C	0xFF9590	4	FT-891 Controlled-Envelope SSB (CESSB) Speech Processor (DSP 02-05 / CS4270 only)	reserved (external): 4 B CESSB Menu 19-13 RAM cache (2 B cold-boot magic 0x4345 + 1 B enabled flag + 1 B pad) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/cessb
+0xFF9590	0xFF9594	4	FT-891 Customizable Menu & F-LIST Favorites ([F]+[A]/[B]/[C])	reserved (external): 4-byte Menu Bus FRAM sidecar RAM cache ('B' + 3 physical slot_k bytes for slots A/B/C) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites
+0xFF9594	0xFF9598	4	FT-891 Dual TX Meters (MAIN + PANEL)	reserved (external): 4 B Dual TX Meter Menu 19-14 RAM cache (2 B cold-boot magic 0x4454 'DT' + 1 B setting 0..5 + 1 B pad) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/dual-tx-meter
+0xFF9600	0xFF9618	24	FT-891 USB CAT DVS Voice-Memory Upload & Readback (DS01, DSP 02-05 / CS4270 only)	reserved (external): Volatile DS01 upload/poll status and 16-byte DVS readback staging buffer (24 B) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/cat-dvs-upload

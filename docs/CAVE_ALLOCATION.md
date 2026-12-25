@@ -99,8 +99,8 @@ if cur<hi: print(f'free [0x{cur:05X}, 0x{hi:05X}) ({hi-cur} B)')
 
 The scope patch illustrates why placement matters. Its five MAIN caves
 span `[0x2F860, 0x300D6)`. Two initially overlapped smaller patches;
-moving them to `0x2FD00` and `0x2FE00` removed those file collisions. Scope v1.1
-also moves the RAM buffers to address the [CAT conflict](https://github.com/fventuri/891flash/issues/7).
+moving them to `0x2FD00` and `0x2FE00` removed those file collisions. See
+also the [reported runtime conflict](https://github.com/fventuri/891flash/issues/7).
 Check the whole ledger before using a high address: other projects reserve
 space here too.
 
@@ -119,24 +119,30 @@ Both `ft891patch` and the web app compose multiple DSP patches in **DSP L2 addre
   appended caves as 4-byte-aligned L2 load records (`sections`); the tools re-synthesize the
   boot-table length, checksum, and terminator automatically and reject overlapping hooks or
   overlapping L2 sections.
-- **Legacy `"format": "dat"`** targets (such as `patches/ft891_scope.patch.json`) are
-  transparently lifted to L2 space against the pristine stock `.dat`, so they stack with
-  `"dat-l2"` patches in either order.
-- **128 KiB (2-sector) safe ceiling and low-L2 guard:** stock `AH065_V0205.dat` is 124,260
+- **Legacy `"format": "dat"`** targets (such as `patches/ft891_scope.patch.json` and
+  `patches/ft891_eq.patch.json`) are transparently lifted to L2 space against the pristine
+  stock `.dat`, so they stack with `"dat-l2"` patches in either order whenever their hooks
+  and L2 ranges are disjoint. (`ft891_eq` and `ft891_scope` still conflict on the
+  `0x1180EB24` command-processor hook and on L2 `[0x1183A000, 0x1183C400)` /
+  `[0x1183F000, 0x1183FE60)`, so `ft891_eq` declares `"conflicts": ["scope"]`.)
+- **192 KiB (3-sector) safe ceiling and low-L2 guard:** stock `AH065_V0205.dat` is 124,260
   bytes (`0x1E564`). Both `ft891patch` and `ft891flash`/WebSerial reject sections overlapping
   `l2_unloaded_low` (`[0x11800000, 0x11802000)`, reserved for the SBL/reset stub) and bound
-  DSP `.dat` images by default to **131,072 bytes (`0x20000`, two 64 KiB SPI NOR sectors)**,
-  which is the hardware-proven safe limit (`-allow-oversize-dsp` / `--allow-oversize-dsp`
-  overrides the size ceiling only for explicit bench testing).
+  DSP `.dat` images by default to **196,608 bytes (`0x30000`, three 64 KiB SPI NOR sectors)**,
+  which is the hardware-proven envelope (`ft891_eq` v1.0 is hardware-verified at 144,628
+  bytes; `-allow-oversize-dsp` / `--allow-oversize-dsp` overrides the size ceiling only for
+  explicit bench testing).
 
 Because DSP code caves and DSP scratch buffers share the same 256 KiB L2 RAM address space
 (`[0x11800000, 0x11840000)`), check **both** DSP ledgers (plus stock sections and stock
 runtime RAM/stack) before choosing an address:
 
 - [`cave_dsp.tsv`](cave_dsp.tsv) — loaded DSP `.dat` boot-table sections (e.g. `ft891_scope`
-  `rec8` at `[0x1183F000, 0x1183FE88)`).
+  `rec8` at `[0x1183F000, 0x1183FE88)` and `ft891_eq` v1.0 records in
+  `[0x1183A000, 0x1183FE60)`).
 - [`ram_dsp.tsv`](ram_dsp.tsv) — uninitialized DSP L2 runtime scratch buffers and virtual
-  address windows (e.g. `ft891_scope` FFT/spectrum buffers at `[0x1183A000, 0x1183C400)` and
+  address windows (e.g. `ft891_scope` FFT/spectrum buffers at `[0x1183A000, 0x1183C400)`,
+  `ft891_eq` parametric scratch `SIG_ADDR` at `[0x1183E780, 0x1183E800)`, and `ft891_scope`
   virtual peek triggers at `[0x1183FF00, 0x11840000)`).
 
 ## Shared scratch RAM and FRAM
@@ -151,8 +157,8 @@ half-open `[from_hex, to_hex)` TSV format to track non-flash state:
   `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`, and external patch caches
   above scope starting at `0xFF9548`).
 - [`fram.tsv`](fram.tsv) — external FRAM (`MB85RS256A`, 32 KB) claimed by
-  patches for persistent settings, including Per-Mode Soft Keys and the
-  external patches below.
+  patches for persistent settings, including Per-Mode Soft Keys, RX Audio EQ,
+  and the external patches below.
 
 When authoring a patch that uses scratch RAM or FRAM, check these ledgers before
 picking addresses and add your claimed ranges alongside your cave entry.

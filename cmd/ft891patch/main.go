@@ -54,7 +54,7 @@ const (
 	dspL2Start          uint64 = 0x11800000
 	dspL2ReservedLowEnd uint64 = 0x11802000 // l2_unloaded_low [0x11800000, 0x11802000): SBL/reset-stub low 8 KiB
 	dspL2End            uint64 = 0x11840000
-	dspSafeMaxBytes            = 0x20000 // 128 KiB (2 x 64 KiB SPI flash sectors)
+	dspSafeMaxBytes            = 0x30000 // 192 KiB (3 x 64 KiB SPI flash sectors; ft891_eq HW-proven at 144,628 B)
 )
 
 // 43-byte stream-cipher table (VA 0x496c28 in YFSW023.exe).
@@ -88,13 +88,13 @@ type Target struct {
 	BaseSHA256   string `json:"base_sha256"`
 	ResultSHA256 string `json:"result_sha256,omitempty"`
 	// Format selects the image container:
-	//   "" / "flat" — a fixed 0x60000 MAIN/PANEL flash image (.bin or .SFL).
-	//   "dat"       — legacy raw-offset TI DSP boot table (AH065_V0205.dat),
-	//                 transparently lifted to L2 address space for composition/stacking.
-	//   "dat-l2"    — L2-addressed TI DSP boot table patch: `regions` patch stock
-	//                 sections by L2 virtual address and `sections` append new 4-byte-
-	//                 aligned L2 load records; header length/checksum and terminator
-	//                 are re-synthesized automatically.
+	//   ""       — a fixed 0x60000 MAIN/PANEL flash image (.bin or .SFL).
+	//   "dat"    — legacy raw-offset TI DSP boot table (AH065_V0205.dat),
+	//              transparently lifted to L2 address space for composition/stacking.
+	//   "dat-l2" — L2-addressed TI DSP boot table patch: `regions` patch stock
+	//              sections by L2 virtual address and `sections` append new 4-byte-
+	//              aligned L2 load records; header length/checksum and terminator
+	//              are re-synthesized automatically.
 	Format        string          `json:"format,omitempty"`
 	ResultSize    int             `json:"result_size,omitempty"` // legacy dat only: file length after patching
 	Requires      *[]string       `json:"requires,omitempty"`    // optional per-target override (nil inherits patch.requires; [] means none)
@@ -868,7 +868,7 @@ func composeDSP(stockDat []byte, loaded []loadedPatch, tgt string, allowOversize
 
 	// Stage 4: Safe ceiling check, round-trip parse validation, and single-patch hash check.
 	if len(out) > dspSafeMaxBytes && !allowOversize {
-		return nil, "", fmt.Errorf("DSP output image is %d bytes (0x%x), exceeding the 128 KiB (0x%x, 2-sector) hardware-proven ceiling by %d bytes (pass -allow-oversize-dsp to override)",
+		return nil, "", fmt.Errorf("DSP output image is %d bytes (0x%x), exceeding the 192 KiB (0x%x, 3-sector) hardware-proven ceiling by %d bytes (pass -allow-oversize-dsp to override)",
 			len(out), len(out), dspSafeMaxBytes, len(out)-dspSafeMaxBytes)
 	}
 	if _, err := parseDSP(out); err != nil {
@@ -956,7 +956,7 @@ func cmdPatch(args []string) error {
 	fs.StringVar(&outPath, "out", "", "output file (defaults next to input with _patched suffix)")
 	fs.StringVar(&typeOverride, "type", "", "force input type: bin|sfl|dat")
 	fs.StringVar(&targetOverride, "target", "", "select patch target (e.g. main|panel|dsp); default: auto by hash")
-	fs.BoolVar(&allowOversizeDSP, "allow-oversize-dsp", false, "allow DSP .dat output larger than the 128 KiB (0x20000) 2-sector ceiling")
+	fs.BoolVar(&allowOversizeDSP, "allow-oversize-dsp", false, "allow DSP .dat output larger than the 192 KiB (0x30000) 3-sector ceiling")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1006,6 +1006,13 @@ func cmdPatch(args []string) error {
 		if tgt != "" && len(patchPaths) > 1 {
 			if _, ok := pf.Targets[tgt]; !ok {
 				fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(pp), tgt, targetNames(pf))
+				// Still record it as part of the declared build set so requires/conflicts
+				// are honored on every board (e.g. a main-only prerequisite of a patch whose
+				// panel/dsp targets are being applied here).
+				deps = append(deps, patchDepEntry{
+					id: patchID(pf, pp), label: patchLabel(pf, pp),
+					requires: pf.Requires, conflicts: pf.Conflicts, skipped: true,
+				})
 				continue
 			}
 		}
@@ -1123,6 +1130,11 @@ type patchDepEntry struct {
 	label     string
 	requires  []string
 	conflicts []string
+	// skipped marks a patch that is part of the invocation's build set but has no
+	// target for the board being written. It still counts as "present" so it can
+	// satisfy another patch's requires, but its own requires/conflicts are not
+	// enforced here (it applies nothing to this board).
+	skipped bool
 }
 
 // validatePatchDeps enforces declared requires/conflicts across the set of
@@ -1139,6 +1151,11 @@ func validatePatchDeps(entries []patchDepEntry) error {
 		present[e.id] = e
 	}
 	for _, e := range entries {
+		if e.skipped {
+			// Present for others' requires, but not applied to this board, so its
+			// own requires/conflicts are out of scope here.
+			continue
+		}
 		for _, req := range e.requires {
 			reqID := normalizePatchID(req)
 			if reqID == "" {
@@ -1370,7 +1387,7 @@ func cmdMake(args []string) error {
 			})
 		}
 		if len(modRaw) > dspSafeMaxBytes {
-			fmt.Fprintf(os.Stderr, "warning: modified DSP image is %d bytes (0x%x), exceeding the 128 KiB (0x%x, 2-sector) hardware-proven ceiling\n",
+			fmt.Fprintf(os.Stderr, "warning: modified DSP image is %d bytes (0x%x), exceeding the 192 KiB (0x%x, 3-sector) hardware-proven ceiling\n",
 				len(modRaw), len(modRaw), dspSafeMaxBytes)
 		}
 		target = Target{
@@ -1505,7 +1522,7 @@ matching target by the base image's SHA-256. For an .SFL it decodes, patches, an
 re-encodes a valid SFL (checksum refreshed) that YFSW023 will accept. DSP .dat
 patches ("dat-l2" and legacy "dat") are composed in DSP L2 address space with the
 boot-table length, checksum and terminator re-synthesized automatically, allowing
-independent DSP mods to stack up to the 128 KiB (2-sector) hardware-proven ceiling.
+independent DSP mods to stack up to the 192 KiB (3-sector) hardware-proven ceiling.
 Repeat -patch to STACK several independent patches onto one image (applied in order;
 each is checked against the bytes it expects, and patches that touch the same bytes
 or L2 sections are rejected as a conflict). Apply only to firmware you obtained

@@ -248,20 +248,20 @@ func TestDSPValidationSafetyBoundsAndCeiling(t *testing.T) {
 		t.Errorf("overlapping sections: got %v", err)
 	}
 
-	// 2-sector NOR ceiling: exact 131,072 B (0x20000) passes; 131,076 B fails by default, passes with override.
+	// 3-sector NOR ceiling: exact 196,608 B (0x30000) passes; 196,612 B fails by default, passes with override.
 	exactCeiling := makeTestDSP(0x11802000, []sec{{0x11802000, dspSafeMaxBytes - 24}})
 	if len(exactCeiling) != dspSafeMaxBytes {
 		t.Fatalf("exactCeiling len = %d, want %d", len(exactCeiling), dspSafeMaxBytes)
 	}
 	if err := validateDSP(exactCeiling); err != nil {
-		t.Fatalf("exact 128 KiB ceiling rejected: %v", err)
+		t.Fatalf("exact 192 KiB ceiling rejected: %v", err)
 	}
 	oversize := makeTestDSP(0x11802000, []sec{{0x11802000, dspSafeMaxBytes - 20}})
 	if len(oversize) != dspSafeMaxBytes+4 {
 		t.Fatalf("oversize len = %d, want %d", len(oversize), dspSafeMaxBytes+4)
 	}
-	if err := validateDSP(oversize); err == nil || !strings.Contains(err.Error(), "128 KiB") {
-		t.Errorf("oversize default: got %v, want 128 KiB ceiling error", err)
+	if err := validateDSP(oversize); err == nil || !strings.Contains(err.Error(), "192 KiB") {
+		t.Errorf("oversize default: got %v, want 192 KiB ceiling error", err)
 	}
 	if err := validateDSPImage(oversize, true); err != nil {
 		t.Errorf("oversize with override failed: %v", err)

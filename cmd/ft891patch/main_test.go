@@ -274,124 +274,39 @@ func TestRequiresAndConflicts(t *testing.T) {
 	if err := cmdPatch([]string{"-in", basePath, "-patch", busPath, "-patch", panelOnlyPath, "-out", outSkip}); err != nil {
 		t.Fatalf("non-target patch should be skipped cleanly: %v", err)
 	}
-}
 
-func TestPerTargetRequires(t *testing.T) {
-	dir := t.TempDir()
-	mainBase := bytes.Repeat([]byte{0xFF}, imageSize)
-	mainBase[0x10] = 0xAA
+	// A main-only prerequisite still satisfies the requires of a multi-board patch
+	// when applying that patch's panel target: the prerequisite is skipped for panel
+	// (no panel target) but is part of the declared build set.
 	panelBase := bytes.Repeat([]byte{0xFF}, imageSize)
-	panelBase[0x10] = 0x55
-
-	mainPath := filepath.Join(dir, "main.bin")
-	panelPath := filepath.Join(dir, "panel.bin")
-	mustWrite(t, mainPath, mainBase)
-	mustWrite(t, panelPath, panelBase)
-
-	busPath := filepath.Join(dir, "ft891_key_bus.patch.json")
-	writeTestPatch(t, busPath, PatchFile{
-		ID:      "key-bus",
-		Name:    "Key Bus",
-		Version: "0.1",
-		Targets: map[string]Target{"main": makeFlatTarget(mainBase, 0x2F100, []byte{0x54, 0x70})},
+	panelBase[0x20] = 0xBB
+	panelBasePath := filepath.Join(dir, "panel_base.bin")
+	mustWrite(t, panelBasePath, panelBase)
+	prereqPath := filepath.Join(dir, "ft891_keyhook_chain.patch.json")
+	writeTestPatch(t, prereqPath, PatchFile{
+		ID:      "keyhook-chain",
+		Name:    "Key Hook Chain",
+		Targets: map[string]Target{"main": makeFlatTarget(base, 0x2F500, []byte{0x5A})},
 	})
-
-	mainReqs := []string{"key-bus"}
-	panelReqs := []string{}
-	ecoMain := makeFlatTarget(mainBase, 0x2F200, []byte{0x11, 0x22})
-	ecoMain.Requires = &mainReqs
-	ecoPanel := makeFlatTarget(panelBase, 0x10000, []byte{0x33, 0x44})
-	ecoPanel.Requires = &panelReqs
-
-	ecoPath := filepath.Join(dir, "eco_dim.patch.json")
-	writeTestPatch(t, ecoPath, PatchFile{
-		ID:       "eco-dim",
-		Name:     "Eco Dim",
-		Version:  "0.1",
-		Requires: []string{"key-bus"},
+	multiPath := filepath.Join(dir, "ft891_feature.patch.json")
+	writeTestPatch(t, multiPath, PatchFile{
+		ID:       "feature",
+		Name:     "Multi-board Feature",
+		Requires: []string{"keyhook-chain"},
 		Targets: map[string]Target{
-			"main":  ecoMain,
-			"panel": ecoPanel,
+			"main":  makeFlatTarget(base, 0x2F600, []byte{0x11}),
+			"panel": makeFlatTarget(panelBase, 0x2F700, []byte{0x22}),
 		},
 	})
-
-	// Standalone PANEL application succeeds because targets.panel.requires is [].
+	// panel target applies when the main-only prerequisite is present in the set.
 	outPanel := filepath.Join(dir, "out_panel.bin")
-	if err := cmdPatch([]string{"-in", panelPath, "-patch", ecoPath, "-out", outPanel}); err != nil {
-		t.Fatalf("standalone PANEL patch with empty per-target requires failed: %v", err)
+	if err := cmdPatch([]string{"-in", panelBasePath, "-patch", prereqPath, "-patch", multiPath, "-target", "panel", "-out", outPanel}); err != nil {
+		t.Fatalf("panel target with main-only prerequisite in set should apply: %v", err)
 	}
-	gotPanel, err := os.ReadFile(outPanel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotPanel[0x10000] != 0x33 || gotPanel[0x10001] != 0x44 {
-		t.Fatalf("PANEL patch bytes not written")
-	}
-
-	// Passing a MAIN-only dependency alongside eco-dim for PANEL skips the MAIN-only patch and succeeds.
-	outPanelWithBus := filepath.Join(dir, "out_panel_with_bus.bin")
-	if err := cmdPatch([]string{"-in", panelPath, "-target", "panel", "-patch", busPath, "-patch", ecoPath, "-out", outPanelWithBus}); err != nil {
-		t.Fatalf("PANEL stack with skipped MAIN-only dependency failed: %v", err)
-	}
-
-	// MAIN still requires key-bus.
-	outMainMissing := filepath.Join(dir, "out_main_missing.bin")
-	if err := cmdPatch([]string{"-in", mainPath, "-patch", ecoPath, "-out", outMainMissing}); err == nil || !strings.Contains(err.Error(), `requires patch "key-bus"`) {
-		t.Fatalf("expected missing key-bus on MAIN, got %v", err)
-	}
-
-	// MAIN succeeds when key-bus is included.
-	outMainOk := filepath.Join(dir, "out_main_ok.bin")
-	if err := cmdPatch([]string{"-in", mainPath, "-patch", busPath, "-patch", ecoPath, "-out", outMainOk}); err != nil {
-		t.Fatalf("MAIN stack with key-bus failed: %v", err)
-	}
-
-	// Omitted per-target requires (nil) falls back to top-level requires.
-	legacyPath := filepath.Join(dir, "legacy_dual.patch.json")
-	writeTestPatch(t, legacyPath, PatchFile{
-		ID:       "legacy-dual",
-		Name:     "Legacy Dual",
-		Version:  "0.1",
-		Requires: []string{"key-bus"},
-		Targets: map[string]Target{
-			"main":  makeFlatTarget(mainBase, 0x2F300, []byte{0x55}),
-			"panel": makeFlatTarget(panelBase, 0x10100, []byte{0x66}),
-		},
-	})
-	outLegacyPanel := filepath.Join(dir, "out_legacy_panel.bin")
-	if err := cmdPatch([]string{"-in", panelPath, "-patch", legacyPath, "-out", outLegacyPanel}); err == nil || !strings.Contains(err.Error(), `requires patch "key-bus"`) {
-		t.Fatalf("expected legacy dual patch without target.requires to inherit top-level requires on PANEL, got %v", err)
-	}
-
-	// Target-specific dependency on PANEL is enforced when non-empty.
-	panelBusPath := filepath.Join(dir, "panel_bus.patch.json")
-	writeTestPatch(t, panelBusPath, PatchFile{
-		ID:      "panel-bus",
-		Name:    "Panel Bus",
-		Version: "0.1",
-		Targets: map[string]Target{"panel": makeFlatTarget(panelBase, 0x10200, []byte{0x77})},
-	})
-	panelBusReqs := []string{"panel-bus"}
-	panelNeedsBus := makeFlatTarget(panelBase, 0x10300, []byte{0x88})
-	panelNeedsBus.Requires = &panelBusReqs
-	panelDepPath := filepath.Join(dir, "panel_dep.patch.json")
-	writeTestPatch(t, panelDepPath, PatchFile{
-		ID:       "panel-dep",
-		Name:     "Panel Dep",
-		Version:  "0.1",
-		Requires: []string{"key-bus", "panel-bus"},
-		Targets: map[string]Target{
-			"main":  ecoMain,
-			"panel": panelNeedsBus,
-		},
-	})
-	outPanelDepMissing := filepath.Join(dir, "out_panel_dep_missing.bin")
-	if err := cmdPatch([]string{"-in", panelPath, "-patch", panelDepPath, "-out", outPanelDepMissing}); err == nil || !strings.Contains(err.Error(), `requires patch "panel-bus"`) {
-		t.Fatalf("expected missing panel-bus on PANEL, got %v", err)
-	}
-	outPanelDepOk := filepath.Join(dir, "out_panel_dep_ok.bin")
-	if err := cmdPatch([]string{"-in", panelPath, "-patch", panelBusPath, "-patch", panelDepPath, "-out", outPanelDepOk}); err != nil {
-		t.Fatalf("PANEL stack with satisfied per-target panel-bus failed: %v", err)
+	// ...but is still rejected when the prerequisite is omitted entirely.
+	err = cmdPatch([]string{"-in", panelBasePath, "-patch", multiPath, "-target", "panel", "-out", filepath.Join(dir, "out_panel_bad.bin")})
+	if err == nil || !strings.Contains(err.Error(), `requires patch "keyhook-chain"`) {
+		t.Fatalf("panel target without prerequisite should be rejected, got %v", err)
 	}
 }
 
@@ -759,9 +674,38 @@ func TestDatL2ConflictsAndCeiling(t *testing.T) {
 		t.Fatalf("expected region-outside-stock error, got: %v", err)
 	}
 
-	// 128 KiB (0x20000) ceiling enforced by default, overridable with -allow-oversize-dsp.
+	// EQ-sized (144,628 B) image stays inside the 192 KiB (3-sector) default ceiling.
+	eqSizedStock := makeSyntheticDSP(0x11802000, []dspSection{
+		{addr: 0x11802000, data: make([]byte, 124236)},
+	})
+	eqStockPath := filepath.Join(dir, "eq_stock.dat")
+	mustWrite(t, eqStockPath, eqSizedStock)
+	pEqLike := filepath.Join(dir, "eq_like.json")
+	writeTestPatch(t, pEqLike, PatchFile{
+		ID:      "eq-like",
+		Name:    "EQ-like 3-sector DSP",
+		Version: "1.0",
+		Targets: map[string]Target{
+			"dsp": {
+				Format:     "dat-l2",
+				BaseName:   "eq_stock.dat",
+				BaseSize:   len(eqSizedStock),
+				BaseSHA256: sha256hex(eqSizedStock),
+				Sections: []DSPSection{
+					{Address: "0x1183a000", Hex: hex.EncodeToString(make([]byte, 17312))},
+					{Address: "0x1183f000", Hex: hex.EncodeToString(make([]byte, 1248))},
+				},
+			},
+		},
+	})
+	outEqLike := filepath.Join(dir, "eq_like_out.dat")
+	if err := cmdPatch([]string{"-in", eqStockPath, "-patch", pEqLike, "-out", outEqLike}); err != nil {
+		t.Fatalf("expected 3-sector (~143 KiB) DSP patch to succeed by default, got: %v", err)
+	}
+
+	// 192 KiB (0x30000) ceiling enforced by default, overridable with -allow-oversize-dsp.
 	bigStock := makeSyntheticDSP(0x11802000, []dspSection{
-		{addr: 0x11802000, data: make([]byte, 0x1f000)},
+		{addr: 0x11802000, data: make([]byte, 0x2f000)},
 	})
 	bigStockPath := filepath.Join(dir, "big_stock.dat")
 	mustWrite(t, bigStockPath, bigStock)
@@ -776,13 +720,13 @@ func TestDatL2ConflictsAndCeiling(t *testing.T) {
 				BaseName:   "big_stock.dat",
 				BaseSize:   len(bigStock),
 				BaseSHA256: sha256hex(bigStock),
-				Sections:   []DSPSection{{Address: "0x11830000", Hex: hex.EncodeToString(make([]byte, 0x2000))}},
+				Sections:   []DSPSection{{Address: "0x11834000", Hex: hex.EncodeToString(make([]byte, 0x2000))}},
 			},
 		},
 	})
 	outBig := filepath.Join(dir, "big_out.dat")
-	if err := cmdPatch([]string{"-in", bigStockPath, "-patch", pBigCave, "-out", outBig}); err == nil || !strings.Contains(err.Error(), "128 KiB") {
-		t.Fatalf("expected 128 KiB ceiling error, got: %v", err)
+	if err := cmdPatch([]string{"-in", bigStockPath, "-patch", pBigCave, "-out", outBig}); err == nil || !strings.Contains(err.Error(), "192 KiB") {
+		t.Fatalf("expected 192 KiB ceiling error, got: %v", err)
 	}
 	if err := cmdPatch([]string{"-in", bigStockPath, "-patch", pBigCave, "-allow-oversize-dsp", "-out", outBig}); err != nil {
 		t.Fatalf("expected -allow-oversize-dsp to succeed, got: %v", err)
@@ -847,5 +791,125 @@ func TestMakeDatL2RoundTrip(t *testing.T) {
 	mustWrite(t, badBasePath, []byte("not-a-valid-dsp-dat"))
 	if err := cmdMake([]string{"-base", badBasePath, "-mod", modPath, "-patch", filepath.Join(dir, "bad.json"), "-label", "dsp", "-format", "dat-l2"}); err == nil {
 		t.Fatalf("expected make -format dat-l2 to reject malformed base .dat")
+	}
+}
+
+
+func TestPerTargetRequires(t *testing.T) {
+	dir := t.TempDir()
+	mainBase := bytes.Repeat([]byte{0xFF}, imageSize)
+	mainBase[0x10] = 0xAA
+	panelBase := bytes.Repeat([]byte{0xFF}, imageSize)
+	panelBase[0x10] = 0x55
+
+	mainPath := filepath.Join(dir, "main.bin")
+	panelPath := filepath.Join(dir, "panel.bin")
+	mustWrite(t, mainPath, mainBase)
+	mustWrite(t, panelPath, panelBase)
+
+	busPath := filepath.Join(dir, "ft891_key_bus.patch.json")
+	writeTestPatch(t, busPath, PatchFile{
+		ID:      "key-bus",
+		Name:    "Key Bus",
+		Version: "0.1",
+		Targets: map[string]Target{"main": makeFlatTarget(mainBase, 0x2F100, []byte{0x54, 0x70})},
+	})
+
+	mainReqs := []string{"key-bus"}
+	panelReqs := []string{}
+	ecoMain := makeFlatTarget(mainBase, 0x2F200, []byte{0x11, 0x22})
+	ecoMain.Requires = &mainReqs
+	ecoPanel := makeFlatTarget(panelBase, 0x10000, []byte{0x33, 0x44})
+	ecoPanel.Requires = &panelReqs
+
+	ecoPath := filepath.Join(dir, "eco_dim.patch.json")
+	writeTestPatch(t, ecoPath, PatchFile{
+		ID:       "eco-dim",
+		Name:     "Eco Dim",
+		Version:  "0.1",
+		Requires: []string{"key-bus"},
+		Targets: map[string]Target{
+			"main":  ecoMain,
+			"panel": ecoPanel,
+		},
+	})
+
+	// Standalone PANEL application succeeds because targets.panel.requires is [].
+	outPanel := filepath.Join(dir, "out_panel.bin")
+	if err := cmdPatch([]string{"-in", panelPath, "-patch", ecoPath, "-out", outPanel}); err != nil {
+		t.Fatalf("standalone PANEL patch with empty per-target requires failed: %v", err)
+	}
+	gotPanel, err := os.ReadFile(outPanel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPanel[0x10000] != 0x33 || gotPanel[0x10001] != 0x44 {
+		t.Fatalf("PANEL patch bytes not written")
+	}
+
+	// Passing a MAIN-only dependency alongside eco-dim for PANEL skips the MAIN-only patch and succeeds.
+	outPanelWithBus := filepath.Join(dir, "out_panel_with_bus.bin")
+	if err := cmdPatch([]string{"-in", panelPath, "-target", "panel", "-patch", busPath, "-patch", ecoPath, "-out", outPanelWithBus}); err != nil {
+		t.Fatalf("PANEL stack with skipped MAIN-only dependency failed: %v", err)
+	}
+
+	// MAIN still requires key-bus.
+	outMainMissing := filepath.Join(dir, "out_main_missing.bin")
+	if err := cmdPatch([]string{"-in", mainPath, "-patch", ecoPath, "-out", outMainMissing}); err == nil || !strings.Contains(err.Error(), `requires patch "key-bus"`) {
+		t.Fatalf("expected missing key-bus on MAIN, got %v", err)
+	}
+
+	// MAIN succeeds when key-bus is included.
+	outMainOk := filepath.Join(dir, "out_main_ok.bin")
+	if err := cmdPatch([]string{"-in", mainPath, "-patch", busPath, "-patch", ecoPath, "-out", outMainOk}); err != nil {
+		t.Fatalf("MAIN stack with key-bus failed: %v", err)
+	}
+
+	// Omitted per-target requires (nil) falls back to top-level requires.
+	legacyPath := filepath.Join(dir, "legacy_dual.patch.json")
+	writeTestPatch(t, legacyPath, PatchFile{
+		ID:       "legacy-dual",
+		Name:     "Legacy Dual",
+		Version:  "0.1",
+		Requires: []string{"key-bus"},
+		Targets: map[string]Target{
+			"main":  makeFlatTarget(mainBase, 0x2F300, []byte{0x55}),
+			"panel": makeFlatTarget(panelBase, 0x10100, []byte{0x66}),
+		},
+	})
+	outLegacyPanel := filepath.Join(dir, "out_legacy_panel.bin")
+	if err := cmdPatch([]string{"-in", panelPath, "-patch", legacyPath, "-out", outLegacyPanel}); err == nil || !strings.Contains(err.Error(), `requires patch "key-bus"`) {
+		t.Fatalf("expected legacy dual patch without target.requires to inherit top-level requires on PANEL, got %v", err)
+	}
+
+	// Target-specific dependency on PANEL is enforced when non-empty.
+	panelBusPath := filepath.Join(dir, "panel_bus.patch.json")
+	writeTestPatch(t, panelBusPath, PatchFile{
+		ID:      "panel-bus",
+		Name:    "Panel Bus",
+		Version: "0.1",
+		Targets: map[string]Target{"panel": makeFlatTarget(panelBase, 0x10200, []byte{0x77})},
+	})
+	panelBusReqs := []string{"panel-bus"}
+	panelNeedsBus := makeFlatTarget(panelBase, 0x10300, []byte{0x88})
+	panelNeedsBus.Requires = &panelBusReqs
+	panelDepPath := filepath.Join(dir, "panel_dep.patch.json")
+	writeTestPatch(t, panelDepPath, PatchFile{
+		ID:       "panel-dep",
+		Name:     "Panel Dep",
+		Version:  "0.1",
+		Requires: []string{"key-bus", "panel-bus"},
+		Targets: map[string]Target{
+			"main":  ecoMain,
+			"panel": panelNeedsBus,
+		},
+	})
+	outPanelDepMissing := filepath.Join(dir, "out_panel_dep_missing.bin")
+	if err := cmdPatch([]string{"-in", panelPath, "-patch", panelDepPath, "-out", outPanelDepMissing}); err == nil || !strings.Contains(err.Error(), `requires patch "panel-bus"`) {
+		t.Fatalf("expected missing panel-bus on PANEL, got %v", err)
+	}
+	outPanelDepOk := filepath.Join(dir, "out_panel_dep_ok.bin")
+	if err := cmdPatch([]string{"-in", panelPath, "-patch", panelBusPath, "-patch", panelDepPath, "-out", outPanelDepOk}); err != nil {
+		t.Fatalf("PANEL stack with satisfied per-target panel-bus failed: %v", err)
 	}
 }

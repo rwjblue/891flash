@@ -31,7 +31,7 @@ const (
 	dspL2Start          uint64 = 0x11800000 // C6746 internal 256 KiB L2 SRAM start
 	dspL2ReservedLowEnd uint64 = 0x11802000 // l2_unloaded_low [0x11800000, 0x11802000): SBL/reset-stub low 8 KiB
 	dspL2End            uint64 = 0x11840000 // C6746 internal 256 KiB L2 SRAM end (exclusive)
-	dspSafeMaxBytes            = 0x20000    // 131,072 B (128 KiB, 2 x 64 KiB SPI NOR sectors)
+	dspSafeMaxBytes            = 0x30000    // 196,608 B (192 KiB, 3 x 64 KiB SPI NOR sectors; ft891_eq HW-proven at 144,628 B)
 )
 
 type dspL2Range struct{ start, end uint64 }
@@ -66,7 +66,7 @@ func validateDSPImage(data []byte, allowOversize bool) error {
 			}
 			if len(data) > dspSafeMaxBytes && !allowOversize {
 				return fmt.Errorf(
-					"DSP .dat image is %d bytes (0x%x), exceeding the 128 KiB (0x%x, 2-sector) hardware-proven NOR ceiling by %d bytes (pass --allow-oversize-dsp to override)",
+					"DSP .dat image is %d bytes (0x%x), exceeding the 192 KiB (0x%x, 3-sector) hardware-proven NOR ceiling by %d bytes (pass --allow-oversize-dsp to override)",
 					len(data), len(data), dspSafeMaxBytes, len(data)-dspSafeMaxBytes,
 				)
 			}
