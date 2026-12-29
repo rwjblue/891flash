@@ -1,12 +1,20 @@
 # FT-891 WAIT Defer (FC-50 scanning)
 
-The goal is to keep the frequency visible during FC-50 band scanning and
-let `WAIT` reappear when the dial stops. On an earlier build Mark, M5TEA,
-could read the frequency while tuning (2026-11-19). He didn’t see the
-message return.
+Stops the **`WAIT`** status message from covering the frequency digits **while you
+turn the main dial** during FC-50 band scanning, and lets `WAIT` reappear once
+the dial settles so the *"tuner catching up, don't key up yet"* cue still shows
+before transmit.
 
-> v1.3 uses the VFO encoder to address [issue #6](https://github.com/fventuri/891flash/issues/6).
-> Do not treat a missing WAIT as a ready indication.
+> **Earlier version tested on hardware** by Mark, M5TEA (2026-11-19) on a radio with an
+> FC-50 ATU: the frequency was no longer covered while scanning a band, though
+> whether `WAIT` reappeared once the dial settled was not separately confirmed.
+> Version 1.3 fixes [issue #6](https://github.com/fventuri/891flash/issues/6) by
+> sampling PANEL's VFO encoder (`panel_enc1_raw` at `0xff241f`) instead of the
+> 1 ms timer; verified in RadioSim, hardware retest on an FC-50 pending.
+> With **no FC-50 attached the image is functionally identical to stock** (the
+> routine sits behind the stock ATU gate and never runs). The hold-off value
+> **K** — how long `WAIT` stays hidden after you stop turning — is at its
+> default and can be tuned (see *Tuning K*).
 
 ## What it does (and doesn't) touch
 
@@ -37,9 +45,9 @@ you scan.
 
 The mod repoints `0x242de` to a cave routine `wait_cave` (`0x2f2e0`) that:
 
-1. compares PANEL’s VFO encoder (`panel_enc1_raw` at `0xff241f`) to its
-   shadow at `0xff8f01`. The earlier code read a timer that kept changing
-   while the dial was stationary.
+1. compares PANEL's VFO encoder (`panel_enc1_raw` at `0xff241f`) to a private
+   shadow at `0xff8f01`. The previous version sampled a 1 ms timer instead,
+   so the hold-off could keep restarting even with the dial stationary.
 2. while the counter is changing: arms a hold-off counter (free RAM `0xff8f00`) to
    **K** and returns without drawing WAIT;
 3. while the counter is steady: counts the hold-off down one per display refresh;

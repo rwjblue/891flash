@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -124,6 +126,103 @@ func TestBundledPatchesNoUnintendedOverlaps(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// Stacking modekeys v1.1 + keyhook-chain v1.2 + bandupdown v3.0 + eq v2.0 on MAIN
+// must satisfy all declared requires/conflicts with zero overlapping writes, redirect
+// 0xCE82 to 0x2F480, and populate all three keyhook-chain TABLE slots at 0x2F7F0..0x2F7FC.
+func TestKeyhookChainStackingWithModekeysBandupdownEQ(t *testing.T) {
+	dir := filepath.Join("..", "..", "patches")
+	names := []string{
+		"ft891_modekeys.patch.json",
+		"ft891_keyhook_chain.patch.json",
+		"ft891_bandupdown.patch.json",
+		"ft891_eq.patch.json",
+	}
+	var entries []patchDepEntry
+	type patchItem struct {
+		name string
+		pf   *PatchFile
+	}
+	var items []patchItem
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		pf, err := loadPatch(path)
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		entries = append(entries, patchDepEntry{
+			id:        patchID(pf, path),
+			label:     name,
+			requires:  pf.Requires,
+			conflicts: pf.Conflicts,
+		})
+		items = append(items, patchItem{name: name, pf: pf})
+	}
+	if err := validatePatchDeps(entries); err != nil {
+		t.Fatalf("validatePatchDeps: %v", err)
+	}
+
+	// Build a synthetic 0x60000 MAIN image seeded with each region's expect bytes
+	// and apply every patch sequentially while checking for overlapping writes.
+	img := bytes.Repeat([]byte{0xFF}, imageSize)
+	owner := make([]string, imageSize)
+	for _, item := range items {
+		tgt, ok := item.pf.Targets["main"]
+		if !ok {
+			t.Fatalf("%s missing main target", item.name)
+		}
+		for _, r := range tgt.Regions {
+			off64, err := strconv.ParseInt(strings.TrimSpace(r.Offset), 0, 64)
+			if err != nil {
+				t.Fatalf("%s offset %q: %v", item.name, r.Offset, err)
+			}
+			off := int(off64)
+			want, err := hex.DecodeString(strings.TrimSpace(r.Hex))
+			if err != nil {
+				t.Fatalf("%s hex at %s: %v", item.name, r.Offset, err)
+			}
+			exp, err := hex.DecodeString(strings.TrimSpace(r.Expect))
+			if err != nil {
+				t.Fatalf("%s expect at %s: %v", item.name, r.Offset, err)
+			}
+			if len(exp) != len(want) {
+				t.Fatalf("%s at %s: expect len %d != hex len %d", item.name, r.Offset, len(exp), len(want))
+			}
+			for i := 0; i < len(want); i++ {
+				img[off+i] = exp[i]
+			}
+		}
+	}
+	for _, item := range items {
+		tgt := item.pf.Targets["main"]
+		for _, r := range tgt.Regions {
+			off64, _ := strconv.ParseInt(strings.TrimSpace(r.Offset), 0, 64)
+			off := int(off64)
+			want, _ := hex.DecodeString(strings.TrimSpace(r.Hex))
+			exp, _ := hex.DecodeString(strings.TrimSpace(r.Expect))
+			if !bytes.Equal(img[off:off+len(exp)], exp) {
+				t.Fatalf("%s at 0x%05X: expect mismatch", item.name, off)
+			}
+			for i := 0; i < len(want); i++ {
+				if prev := owner[off+i]; prev != "" {
+					t.Fatalf("MAIN byte 0x%05X written by both %s and %s", off+i, prev, item.name)
+				}
+				owner[off+i] = item.name
+			}
+			copy(img[off:off+len(want)], want)
+		}
+	}
+
+	if got := hex.EncodeToString(img[0xce82:0xce86]); got != "5a02f480" {
+		t.Errorf("0xCE82 hook = %s, want 5a02f480 (jmp 0x2F480)", got)
+	}
+	erased := []byte{0xFF, 0xFF, 0xFF, 0xFF}
+	for slot, addr := range []int{0x2f7f0, 0x2f7f4, 0x2f7f8} {
+		if bytes.Equal(img[addr:addr+4], erased) {
+			t.Errorf("keyhook-chain TABLE[%d] @0x%05X is still erased", slot, addr)
 		}
 	}
 }
